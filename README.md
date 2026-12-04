@@ -1,0 +1,143 @@
+# Helix
+
+A tweak injection layer for rootless iOS (Dopamine / palera1n), built to replace
+ElleKit. It provides a CydiaSubstrate-compatible ABI and owns the system tweak
+loader slot that Dopamine's dyld hook inserts into every process.
+
+Developed on-device: iPhone10,6 (iPhone X), iOS 15.6.1, Dopamine 3.0.13,
+bootstrap at `/var/jb`.
+
+## Status — 0.5.0, running on hardware
+
+Verified on the device, with evidence:
+
+- SpringBoard loads its tweaks through **Helix's own**
+  `/var/jb/usr/lib/TweakLoader.dylib`, not ElleKit's injector.
+- Every GUI launch is journaled. A real launch record read back with
+  `Tools/read_gui_flights.py` shows `SpringBoard pid=22307` with per-tweak
+  `PREPARED -> BEGIN -> RETURNED` transitions.
+- `Tests/test_loader.py` 100/100, `Tests/test_gaps.py` 35/35,
+  `Tests/test_loader_archive.py` 21/21, as user `mobile`.
+- The package installs and configures cleanly (`ii`).
+
+What is **not** claimed:
+
+- ElleKit is still installed and still supplies the
+  `CydiaSubstrate.framework/CydiaSubstrate` symlink target. Helix owns the loader;
+  it does not yet own that ABI path. Removing ElleKit is the final migration step.
+- In-process **C function** hooking (`MSHookFunction` inline trampolines) does not
+  work on a code-signed OS: `mprotect`/`vm_protect` cannot add write to a signed
+  `__TEXT` page, and that is kernel policy, not a signing mistake. Objective-C
+  swizzling (`MSHookMessageEx`) works in-process today. See "Capability" below.
+- Crash attribution records an *attempt window*. It does not prove which
+  instruction faulted. Attribution is deliberately conservative: anything it
+  cannot corroborate is recorded as unknown.
+
+## How the loader works
+
+`HelixLoader.c` is orchestration only. The work is split into modules that can be
+unit-tested in a host process with no jailbreak:
+
+| Module | Responsibility |
+| --- | --- |
+| `HXDiscover` | Union the two tweak-directory spellings, enumerate each inode once, detect duplicate stems |
+| `HXFilter` | Binary/XML/OpenStep filter plists. `Bundles` matches bundle identifiers, `Executables` matches executable basenames, `Classes` matches registered classes. `Mode` and `CoreFoundationVersion` supported |
+| `HXValidate` | Bounded Mach-O validation: magic, slice, cpusubtype, `MH_DYLIB`, load-command bounds, install name |
+| `HXLoad` | Per-process once-guard, ordered gates, acknowledged `BEGIN` before `dlopen`, recheck of file identity after the constructor |
+| `HXJournal` | Pre-commit intent manifest plus a 160-byte versioned flight record |
+| `HXLog` | One append per event; falls back to a process-writable file when a GUI process is denied the main log |
+
+Two design rules worth stating, because both were learned the hard way:
+
+1. **Evidence must never block a load.** A sandboxed GUI process can be denied
+   filesystem operations that a shell can perform. Refusing to load when the
+   journal is unwritable makes an injector that silently loads nothing. Journal
+   failures are logged and the load proceeds.
+2. **A silent process is worse than a broken one.** SpringBoard could not append
+   to a root-owned log and was therefore invisible in the record while happily
+   loading tweaks. Logging now falls back to a path the loading process can write.
+
+### The GUI journal
+
+iOS denies `linkat` (syscall 471) to SpringBoard. The 0.4 loader built its flight
+record with a hard-link-then-rename sequence and got `EPERM` mid-publish, which
+disabled all SpringBoard evidence. That was confirmed from the device's own
+sandbox log, not inferred:
+
+```
+Sandbox: SpringBoard(15538) deny(1) syscall-unix 471
+syscall.h: SYS_linkat = 471
+```
+
+0.5.0 appends fixed 160-byte frames to a pre-created file
+(`gui-flight.spool`, mode 0600, owned by `mobile`) using a single `write()` and no
+directory-entry changes, so the sandboxed path touches only operations that are
+permitted. Non-GUI clients still use the private per-launch directory format.
+`hx_attrib` alone compacts the spool.
+
+## Capability
+
+| Tier | Mechanism | Status |
+| --- | --- | --- |
+| 1 | Objective-C runtime swizzling (`MSHookMessageEx`) | works in-process, no privilege |
+| 2 | C function hooking (`MSHookFunction` inline) | **blocked** on signed pages in-process; needs an out-of-process writer, not implemented |
+
+`Helix.framework/Helix` is mapped into SpringBoard and exports
+`MSHookFunction`, `MSHookMessageEx`, `MSGetImageByName`, `MSFindSymbol` — the four
+symbols `basebin/rootlesshooks.dylib` imports.
+
+## Build
+
+On the device, no Theos required:
+
+```sh
+/var/jb/usr/bin/python3 build.py
+```
+
+Uses `clang-16` from the bootstrap with `iPhoneOS.sdk`, links with `ld64`, signs
+with `ldid -S -Cadhoc`, and writes `com.davghz.helix_<version>_iphoneos-arm64.deb`
+here and in `packages/`.
+
+## Install
+
+```sh
+sudo dpkg -i packages/com.davghz.helix_0.5.0_iphoneos-arm64.deb
+```
+
+The package's postinst requests a respring, because a new loader is only picked up
+by processes started after it lands.
+
+Back out to the previous loader at any time with the older archive.
+
+## Tests
+
+All run on-device as `mobile`, no root:
+
+```sh
+/var/jb/usr/bin/python3 -B Tests/test_loader.py           # 100 assertions
+/var/jb/usr/bin/python3 -B Tests/test_gaps.py             # 35 assertions
+/var/jb/usr/bin/python3 -B Tests/test_loader_archive.py packages/<deb>   # 21
+```
+
+Read live GUI evidence:
+
+```sh
+/var/jb/usr/bin/python3 -B Tools/read_gui_flights.py /var/mobile/Library/Helix
+```
+
+## Layout
+
+```
+Sources/            loader, modules, substrate ABI, state, journal
+Tools/              hx_state (inspect/modify state), hx_attrib (attribution sweep),
+                    read_gui_flights.py (decode the spool)
+Tests/              on-device suites and fixtures
+Layout/, layout/    package staging
+plan/               architecture (PLAN.md) and work orders
+HANDOFF.md          module map and verified/unverified split for 0.4.0
+HANDOFF-0.5.0.md    the same for 0.5.0, including the linkat finding
+```
+
+## Licence
+
+GPL-3.0. See `LICENSE`.

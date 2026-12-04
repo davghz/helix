@@ -1,0 +1,21 @@
+# Build artifacts and run logs - never committed.
+*.deb
+*.dylib
+*.o
+*.a
+__pycache__/
+*.pyc
+.DS_Store
+
+# Model run transcripts: huge, not source
+*-run.log
+codex-*.log
+out.txt
+
+# Scratch
+tmp*/
+.gap-verification/
+
+# Local-only notes
+HERMES-STARTUP-*.txt
+SPRINGBOARD-PROOF-*.txt
