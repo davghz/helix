@@ -1,0 +1,26 @@
+#!/var/jb/usr/bin/bash
+# Helix (coexist): take /var/jb/usr/lib/TweakLoader.dylib with a dpkg
+# diversion instead of Replaces. ElleKit keeps owning its copy, which dpkg
+# installs at TweakLoader.dylib.ellekit, so ElleKit upgrades never collide
+# with Helix and removing Helix restores ElleKit's loader (postrm).
+# Idempotent; never restarts anything. Honours DPKG_ROOT like dpkg does.
+set -e
+PKG=com.davghz.helix
+LOADER=/var/jb/usr/lib/TweakLoader.dylib
+DIVERTED=$LOADER.ellekit
+
+case "$1" in
+install|upgrade)
+    if [ "$(dpkg-divert --listpackage "$LOADER")" != "$PKG" ]; then
+        # Move only ElleKit's link aside. A loader Helix <= 0.5.1 installed
+        # through Replaces stays in place and is overwritten by this package.
+        if [ -L "$DPKG_ROOT$LOADER" ] && [ ! -e "$DPKG_ROOT$DIVERTED" ] && [ ! -L "$DPKG_ROOT$DIVERTED" ] &&
+           readlink "$DPKG_ROOT$LOADER" | grep -q '/ellekit/'; then
+            dpkg-divert --package "$PKG" --add --rename --divert "$DIVERTED" "$LOADER"
+        else
+            dpkg-divert --package "$PKG" --add --no-rename --divert "$DIVERTED" "$LOADER"
+        fi
+    fi
+    ;;
+esac
+exit 0

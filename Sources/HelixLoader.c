@@ -52,6 +52,10 @@ static bool alreadyAccepted(const HXLoaderPlan *p, size_t i) {
     return false;
 }
 
+// Every per-candidate problem (unreadable or invalid filter, unreadable or
+// invalid partner, a file replaced since discovery, an unreadable policy) skips
+// that candidate with a logged reason. Only plan-level allocation failure
+// stops preparation; the remaining candidates are always evaluated.
 static int decide(HXLoaderPlan *p, size_t i, HXGenome **snapshot) {
     HXCandidate *file = &p->files.items[i];
     HXJournalCandidate *record = &p->decisions[i];
@@ -63,10 +67,14 @@ static int decide(HXLoaderPlan *p, size_t i, HXGenome **snapshot) {
     struct stat readIdentity;
     int match = reason ? HX_FILTER_INVALID :
         hxFilterMatch(file->plist, p->image, p->bundle, &reason, &readIdentity);
-    if (match < HX_FILTER_INVALID) return -1;
-    if (!file->filterIssue && !hxSameFile(&readIdentity, &file->plistIdentity)) {
-        errno = ESTALE;
-        return -1;
+    if (match == HX_FILTER_ERROR) {
+        // An unreadable filter (EACCES on a 0600 plist, EIO, ...) is this
+        // package's problem. Skip it; never take the other tweaks down.
+        reason = hxLoadNote(p, i, reason, errno);
+        match = HX_FILTER_INVALID;
+    } else if (!file->filterIssue && !hxSameFile(&readIdentity, &file->plistIdentity)) {
+        reason = hxLoadNote(p, i, "filter plist changed since discovery", ESTALE);
+        match = HX_FILTER_INVALID;
     }
     if (match < 0) {
         ++p->report.skipped_bad_filter;
@@ -74,30 +82,46 @@ static int decide(HXLoaderPlan *p, size_t i, HXGenome **snapshot) {
     } else if (match) {
         ++p->report.matched;
         int valid = file->partnerIssue ? 0 : hxValidate(file->partner, &p->images[i], &reason);
-        if (valid < 0) return -1;
         if (file->partnerIssue) {
             reason = file->partnerIssue;
+            ++p->report.skipped_bad_pair;
+            code = HX_RES_BAD_PAIR;
+        } else if (valid < 0) {
+            reason = hxLoadNote(p, i, reason ? reason : "cannot validate partner", errno);
             ++p->report.skipped_bad_pair;
             code = HX_RES_BAD_PAIR;
         } else if (!valid) {
             ++p->report.skipped_not_macho;
             code = HX_RES_NOT_MACHO;
+        } else if (!hxSameFile(&file->identity, &p->images[i].identity)) {
+            reason = hxLoadNote(p, i, "partner changed since discovery", ESTALE);
+            ++p->report.failed;
+            code = HX_RES_STATE_ERROR;
         } else {
             HXMachO *image = &p->images[i];
-            if (!hxSameFile(&file->identity, &image->identity)) { errno = ESTALE; return -1; }
             record->identity = &image->identity;
             record->uuid = image->uuid;
             if (uuid_is_null(image->uuid)) record->sha256 = image->digest;
             if (!*snapshot) {
                 *snapshot = malloc(sizeof **snapshot);
-                if (!*snapshot || hxStoreReadSnapshot(HX_STATE_DIR, *snapshot) < 0) return -1;
-                uuid_copy(p->epoch, (*snapshot)->epoch);
-                p->generation = (*snapshot)->generation;
+                if (!*snapshot) return -1;
+                if (hxLoadReadPolicy(p, *snapshot)) {
+                    p->policyError = errno ? errno : EIO;
+                } else {
+                    uuid_copy(p->epoch, (*snapshot)->epoch);
+                    p->generation = (*snapshot)->generation;
+                }
             }
-            HXGene *pair = hxGenomeFindPair(*snapshot, p->image, file->stem);
-            if (pair && pair->quarantined) {
+            HXGene *pair = p->policyError ? NULL : hxGenomeFindPair(*snapshot, p->image, file->stem);
+            if (p->policyError) {
+                // A corrupt or unreadable (not merely denied) policy store
+                // cannot prove that this pair is not quarantined.
+                code = HX_RES_STATE_ERROR;
+                reason = hxLoadNote(p, i, "cannot read quarantine policy", p->policyError);
+                ++p->report.failed;
+            } else if (pair && pair->quarantined) {
                 code = HX_RES_QUARANTINED;
-                reason = "legacy pair quarantine";
+                reason = "pair quarantine";
                 ++p->report.failed;
             } else if (alreadyAccepted(p, i)) {
                 reason = "duplicate partner identity";
@@ -136,13 +160,21 @@ static int prepare(const char *first, const char *second, const char *image, con
     p->identity = (HXLogIdentity){p->image, p->bundle, p->executable, p->loader};
     if (identify(p, image, bundle, entry)) goto fail;
     if (hxLogIsGUI(&p->identity)) hxLogWrite(NULL, &p->identity, "prepare");
-    if (hxDiscover(first, second, &p->files)) goto fail;
+    // A package install can touch a root directory while it is listed. Retry
+    // a few times instead of dropping every tweak for this launch.
+    int discovered = -1;
+    for (int attempt = 0; attempt < 3 && discovered; ++attempt) {
+        discovered = hxDiscover(first, second, &p->files);
+        if (discovered && errno != ESTALE) break;
+    }
+    if (discovered) goto fail;
     size_t count = p->files.count;
     if (count) {
         p->decisions = calloc(count, sizeof *p->decisions);
         p->images = calloc(count, sizeof *p->images);
         p->handles = calloc(count, sizeof *p->handles);
-        if (!p->decisions || !p->images || !p->handles) goto fail;
+        p->notes = calloc(count, sizeof *p->notes);
+        if (!p->decisions || !p->images || !p->handles || !p->notes) goto fail;
     }
     p->report.scanned = (uint32_t)count;
     for (size_t i = 0; i < count; ++i) if (decide(p, i, &snapshot)) goto fail;
@@ -191,7 +223,12 @@ int HXLoaderRun(const char *dir, const char *image, const char *bundleID, HXLoad
 }
 
 void hxLoaderRunFromAddress(const void *initializer) {
-    if (hxLoadGate() != HX_GATE_OPEN || hxLoadClaim()) return;
+    HXGate gate = hxLoadGate();
+    if (gate != HX_GATE_OPEN) {
+        hxSafeResident(gate);
+        return;
+    }
+    if (hxLoadClaim()) return;
     HXLoaderPlan *p;
     if (!prepare(HX_TWEAK_DIR, HX_TWEAK_DIR_ALT, NULL, NULL, initializer, &p, NULL)) {
         HXLoaderCommitV1(p, &p->report);

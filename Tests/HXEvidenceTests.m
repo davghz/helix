@@ -42,15 +42,23 @@ static void testLog(NSString *dir, const HXLogIdentity *gui) {
           [line containsString:@"matched=Panel partner=/Package/Panel.dylib result=loaded\n"],
           "GUI file line identifies process, loader, match, partner and result");
     struct stat st;
-    check(!stat(file.fileSystemRepresentation, &st) && (st.st_mode & 0777) == 0666,
-          "new shared log has mode 0666 under restrictive umask");
+    check(!stat(file.fileSystemRepresentation, &st) && (st.st_mode & 0777) == 0644 &&
+          st.st_uid == geteuid(), "new log is owner-writable only (0644) under restrictive umask");
     check(!stat(child(dir, @"logs").fileSystemRepresentation, &st) &&
           (st.st_mode & 0777) == 0755, "missing log directory created with shared traversal");
     HXLogIdentity cli = {"Fixture", "", "/bin/Fixture", "/Fixture/TweakLoader.dylib"};
-    chmod(file.fileSystemRepresentation, 0644);
+    chmod(file.fileSystemRepresentation, 0666);
     check(hxLogWrite(file.fileSystemRepresentation, &cli, "repair") == HX_LOG_FILE &&
-          !stat(file.fileSystemRepresentation, &st) && (st.st_mode & 0777) == 0666,
-          "owner append repairs legacy mode 0644 on the open log");
+          !stat(file.fileSystemRepresentation, &st) && (st.st_mode & 0777) == 0644,
+          "owner append repairs a legacy world-writable 0666 log to 0644");
+    NSString *fallbackDir = child(dir, @"gui-fallback");
+    mkdir(fallbackDir.fileSystemRepresentation, 0755);
+    NSString *foreign = child(fallbackDir, @"loader.log");
+    [@"" writeToFile:foreign atomically:NO encoding:NSUTF8StringEncoding error:NULL];
+    chmod(foreign.fileSystemRepresentation, 0444);
+    check(hxLogWrite(foreign.fileSystemRepresentation, gui, "gui denied") == HX_LOG_SYSTEM &&
+          !stat(foreign.fileSystemRepresentation, &st) && st.st_size == 0,
+          "GUI append to a log it cannot write still reaches os_log");
     chmod(file.fileSystemRepresentation, 0444);
     check(hxLogWrite(file.fileSystemRepresentation, &cli, "denied") == HX_LOG_SYSTEM,
           "non-GUI append denied to mobile falls back to os_log");

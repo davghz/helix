@@ -1,0 +1,20 @@
+#!/var/jb/usr/bin/bash
+# Helix (replace): this package owns TweakLoader.dylib outright (Replaces:
+# ellekit), so drop the diversion a coexist install registered. ElleKit's
+# diverted link is deleted with it: Conflicts removes ElleKit in this same
+# transaction, and Helix's own TweakInject.dylib replaces that entry point.
+# Honours DPKG_ROOT like dpkg does.
+set -e
+PKG=com.davghz.helix
+LOADER=/var/jb/usr/lib/TweakLoader.dylib
+DIVERTED=$LOADER.ellekit
+
+case "$1" in
+install|upgrade)
+    if [ "$(dpkg-divert --listpackage "$LOADER")" = "$PKG" ]; then
+        dpkg-divert --package "$PKG" --remove --no-rename --divert "$DIVERTED" "$LOADER"
+        if [ -L "$DPKG_ROOT$DIVERTED" ]; then rm -f "$DPKG_ROOT$DIVERTED"; fi
+    fi
+    ;;
+esac
+exit 0

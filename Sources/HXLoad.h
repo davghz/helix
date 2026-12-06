@@ -5,6 +5,7 @@
 #include "HXDiscover.h"
 #include "HXJournal.h"
 #include "HXValidate.h"
+#include "HelixStore.h"
 #include <stdatomic.h>
 #include <sys/types.h>
 #include <uuid/uuid.h>
@@ -20,6 +21,11 @@
 #endif
 #ifndef HX_ELLEKIT_SAFE_FLAG
 #define HX_ELLEKIT_SAFE_FLAG "/var/mobile/.eksafemode"
+#endif
+// After SpringBoard's tweaks return, a crash within this many seconds still
+// raises the automatic safe-mode flag (ElleKit raises it for any crash).
+#ifndef HX_SAFE_SETTLE_SECONDS
+#define HX_SAFE_SETTLE_SECONDS 30
 #endif
 
 typedef enum {
@@ -46,9 +52,25 @@ struct HXLoaderPlan {
     uuid_t epoch;
     uint32_t generation;
     HXJournal *journal;
+    char (*notes)[160];     // per-candidate reason text that carries an errno
+    bool policyDenied;      // the sandbox denied the policy store; logged once
+    int policyError;        // sticky errno of an unreadable (not denied) policy store
 };
 
 void hxLoadResult(HXLoaderPlan *plan, size_t index, int code, const char *reason);
 int hxLoadPublishIntent(HXLoaderPlan *plan);
 void hxLoaderRunFromAddress(const void *initializer);
+// Format "reason: strerror(error)" into the candidate's note. 0 returns reason.
+const char *hxLoadNote(HXLoaderPlan *plan, size_t index, const char *reason, int error);
+// Read the quarantine policy. A sandbox denial reads as an empty policy.
+int hxLoadReadPolicy(HXLoaderPlan *plan, HXGenome *snapshot);
+
+// SpringBoard safe mode. Arm installs crash handlers that raise the automatic
+// flag; Disarm restores them after the settle period. Resident runs only when a
+// flag gate is closed: in SpringBoard it clears both flags on SIGTERM/SIGINT.
+bool hxSafeIsSpringBoard(const char *image);
+void hxSafeArm(void);
+void hxSafeLoading(const char *stem);
+void hxSafeSettle(unsigned seconds);
+void hxSafeResident(HXGate gate);
 #endif

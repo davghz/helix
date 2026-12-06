@@ -1,0 +1,15 @@
+#!/var/jb/usr/bin/bash
+# Stop the hx_attrib observer before its files go away. Upgrades keep it
+# running; the new postinst reloads it. Never fails the operation.
+LABEL=com.davghz.helix.attrib
+PLIST=/var/jb/Library/LaunchDaemons/$LABEL.plist
+
+case "$1" in
+remove|deconfigure)
+    if command -v launchctl >/dev/null 2>&1; then
+        launchctl bootout "system/$LABEL" >/dev/null 2>&1 ||
+            launchctl unload "$PLIST" >/dev/null 2>&1 || true
+    fi
+    ;;
+esac
+exit 0

@@ -3,6 +3,7 @@
 #include "HXSpool.h"
 
 #include <CommonCrypto/CommonDigest.h>
+#include <dirent.h>
 #include <errno.h>
 #include <inttypes.h>
 #include <stdio.h>
@@ -60,6 +61,9 @@ static int directory(int parent, const char *name, mode_t mode, bool unique) {
         dir = openat(parent, name, flags);
     }
     if (dir < 0) return -1;
+    // A root daemon must not leave mobile's shared state root or v3 root-owned.
+    if (created && mode == 0755 && geteuid() == 0)
+        (void)fchown(dir, HX_LOG_OWNER_UID, HX_LOG_OWNER_UID);
     if (created && (fchmod(dir, mode) || syncDirectory(dir))) return closeWithError(dir);
     struct stat st;
     if (fstat(dir, &st)) return closeWithError(dir);
@@ -72,6 +76,48 @@ static int directory(int parent, const char *name, mode_t mode, bool unique) {
     return dir;
 }
 
+// Remove one finished launch directory: only the files a journal writes.
+static void removeLaunch(int flights, const char *name) {
+    int dir = openat(flights, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dir < 0) return;
+    DIR *listing = fdopendir(dir);
+    if (!listing) { close(dir); return; }
+    struct dirent *e;
+    while ((e = readdir(listing)))
+        if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) unlinkat(dirfd(listing), e->d_name, 0);
+    closedir(listing);
+    unlinkat(flights, name, AT_REMOVEDIR);
+}
+
+// Bound retention per writer identity. Each uid keeps at most
+// HX_FLIGHTS_PER_UID launch directories; the oldest one of this uid is
+// evicted before a new one is created. hx_attrib consumes mobile's sooner.
+static void boundFlights(int flights) {
+    int dup = fcntl(flights, F_DUPFD_CLOEXEC, 0);
+    if (dup < 0) return;
+    DIR *listing = fdopendir(dup);
+    if (!listing) { close(dup); return; }
+    uid_t self = geteuid();
+    unsigned mine = 0;
+    char oldest[NAME_MAX + 1] = "";
+    struct timespec oldestTime = {0};
+    struct dirent *e;
+    while ((e = readdir(listing))) {
+        if (e->d_name[0] == '.') continue;
+        struct stat st;
+        if (fstatat(flights, e->d_name, &st, AT_SYMLINK_NOFOLLOW) || !S_ISDIR(st.st_mode) ||
+            st.st_uid != self) continue;
+        ++mine;
+        if (!oldest[0] || st.st_mtimespec.tv_sec < oldestTime.tv_sec ||
+            (st.st_mtimespec.tv_sec == oldestTime.tv_sec && st.st_mtimespec.tv_nsec < oldestTime.tv_nsec)) {
+            strlcpy(oldest, e->d_name, sizeof oldest);
+            oldestTime = st.st_mtimespec;
+        }
+    }
+    closedir(listing);
+    if (mine >= HX_FLIGHTS_PER_UID && oldest[0]) removeLaunch(flights, oldest);
+}
+
 static int openLaunchDirectory(const char *stateDir, const uuid_t launch) {
     int root = directory(AT_FDCWD, stateDir, 0755, false);
     if (root < 0) return -1;
@@ -81,6 +127,7 @@ static int openLaunchDirectory(const char *stateDir, const uuid_t launch) {
     int flights = directory(v3, "flights", 01777, false);
     closeWithError(v3);
     if (flights < 0) return -1;
+    boundFlights(flights);
     uuid_string_t name;
     uuid_unparse_lower(launch, name);
     int dir = directory(flights, name, 0700, true);
