@@ -75,9 +75,14 @@ def verify_replace_stage(work):
     gated = subprocess.run([sys.executable, str(ROOT / "build.py"), "--variant", "replace",
                             "--output-dir", str(work / "gated")], capture_output=True, text=True,
                            env=env, cwd=ROOT, timeout=600)
-    check("replace variant refuses to build while MSHookFunction is unproven",
-          gated.returncode != 0 and "replace variant is gated" in gated.stdout + gated.stderr and
-          not list(work.glob("gated/*.deb")))
+    if packaging.REPLACE_READY:
+        check("replace variant builds only after its gate proves MSHookFunction hooks and calls through",
+              gated.returncode == 0 and "replace gate: hook=ok" in gated.stdout + gated.stderr and
+              bool(list(work.glob("gated/*.deb"))))
+    else:
+        check("replace variant refuses to build while MSHookFunction is unproven",
+              gated.returncode != 0 and "replace variant is gated" in gated.stdout + gated.stderr and
+              not list(work.glob("gated/*.deb")))
 
 
 def verify(deb, work):
