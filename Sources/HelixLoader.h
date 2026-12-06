@@ -10,7 +10,7 @@
 
 #include <stdint.h>
 
-#define HX_LOADER_VERSION "0.5.0"
+#define HX_LOADER_VERSION "0.5.1"
 #define HX_MAX_RESULTS 256
 
 // Outcome codes for one candidate pair.

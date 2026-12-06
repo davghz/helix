@@ -9,17 +9,20 @@
 #include <unistd.h>
 
 static int calls, stopAt, statError;
-static const char *const keys[] = {"HX_DISABLE", "DISABLE_TWEAKS", HX_SAFE_MODE_FLAG,
-                                  HX_MANUAL_SAFE_FLAG, HX_AUTO_SAFE_FLAG};
+static char *safeValue = "1";
+static const char *const keys[] = {"HX_DISABLE", "DISABLE_TWEAKS", "_MSSafeMode", "_SafeMode",
+                                  HX_SAFE_MODE_FLAG, HX_MANUAL_SAFE_FLAG, HX_AUTO_SAFE_FLAG,
+                                  HX_ELLEKIT_SAFE_FLAG};
 
 static void visit(const char *key) {
-    if (calls >= 5 || strcmp(key, keys[calls])) exit(2);
+    if (calls >= HX_GATE_ELLEKIT || strcmp(key, keys[calls])) exit(2);
     ++calls;
 }
 
 static char *mockEnv(const char *key) {
     visit(key);
-    return calls == stopAt ? "" : NULL;
+    if (calls != stopAt) return NULL;
+    return calls <= HX_GATE_DISABLE_TWEAKS ? "" : safeValue;
 }
 
 static int mockFlag(const char *path, struct stat *st) {
@@ -30,24 +33,45 @@ static int mockFlag(const char *path, struct stat *st) {
 }
 
 static int gateTests(void) {
-    const char *labels[] = {"all five gates allow only definite absence",
+    const char *labels[] = {"all gates allow an ordinary launch",
                             "HX_DISABLE takes precedence even when empty",
                             "DISABLE_TWEAKS precedes filesystem access",
+                            "_MSSafeMode requests safe mode before filesystem access",
+                            "_SafeMode requests safe mode before filesystem access",
                             "bootstrap flag precedes manual and auto flags",
-                            "manual flag precedes auto flag", "auto flag checked last"};
-    for (stopAt = 0; stopAt <= 5; ++stopAt) {
+                            "manual flag precedes auto flag", "auto flag precedes ElleKit marker",
+                            "ElleKit marker requests safe mode"};
+    for (stopAt = 0; stopAt <= HX_GATE_ELLEKIT; ++stopAt) {
         calls = 0;
         int gate = hxLoadGateWith(mockEnv, mockFlag);
-        int pass = gate == stopAt && calls == (stopAt ? stopAt : 5);
+        int pass = gate == stopAt && calls == (stopAt ? stopAt : HX_GATE_ELLEKIT);
         printf("%s %s\n", pass ? "PASS" : "FAIL", labels[stopAt]);
         if (!pass) return 1;
     }
-    for (stopAt = 3; stopAt <= 5; ++stopAt) {
+    for (stopAt = HX_GATE_BASE; stopAt <= HX_GATE_AUTO; ++stopAt) {
         calls = 0;
         statError = EACCES;
         int pass = hxLoadGateWith(mockEnv, mockFlag) == stopAt && calls == stopAt;
         printf("%s indeterminate stat at gate %d stops immediately\n", pass ? "PASS" : "FAIL", stopAt);
         if (!pass) return 1;
+    }
+    stopAt = HX_GATE_ELLEKIT;
+    calls = 0;
+    int pass = hxLoadGateWith(mockEnv, mockFlag) == HX_GATE_OPEN && calls == stopAt;
+    printf("%s inaccessible ElleKit marker follows upstream's presence check\n", pass ? "PASS" : "FAIL");
+    if (!pass) return 1;
+
+    for (stopAt = HX_GATE_MS_SAFE; stopAt <= HX_GATE_SAFE; ++stopAt) {
+        char *const inactive[] = {"", "0", "2", "yes"};
+        for (size_t i = 0; i < sizeof inactive / sizeof inactive[0]; ++i) {
+            safeValue = inactive[i];
+            calls = 0;
+            if (hxLoadGateWith(mockEnv, mockFlag) != HX_GATE_OPEN) return 1;
+        }
+        safeValue = " 01";
+        calls = 0;
+        if (hxLoadGateWith(mockEnv, mockFlag) != stopAt) return 1;
+        printf("PASS %s follows numeric safe-mode semantics\n", keys[stopAt - 1]);
     }
     return 0;
 }
@@ -88,28 +112,25 @@ static int race(void) {
     return 0;
 }
 
-// Inspect the two actual consumers with no call to the load module.
-static int inspectInstalled(const char *root) {
+// Read a nominated pair without loading it.
+static int inspectCandidate(const char *root, const char *alternateRoot, const char *stem,
+                            const char *image, const char *bundle) {
     HXDiscovery files;
-    if (hxDiscover(root, "/var/jb/Library/MobileSubstrate/DynamicLibraries", &files)) return 1;
-    int found = 0;
+    if (hxDiscover(root, alternateRoot, &files)) return 1;
+    bool ok = false;
     for (size_t i = 0; i < files.count; ++i) {
         const HXCandidate *c = &files.items[i];
-        bool springboard = !strcmp(c->stem, "CustomCoverLS");
-        if (!springboard && strcmp(c->stem, "PreferenceLoader")) continue;
-        const char *image = springboard ? "SpringBoard" : "Preferences";
-        const char *bundle = springboard ? "com.apple.springboard" : "com.apple.Preferences";
+        if (strcmp(c->stem, stem)) continue;
         const char *reason;
         HXMachO info;
-        bool ok = !c->filterIssue && !c->partnerIssue &&
-                  hxFilterMatch(c->plist, image, bundle, &reason, NULL) == HX_FILTER_MATCH &&
-                  hxValidate(c->partner, &info, &reason) == 1;
-        printf("%s installed %s filter, pair and Mach-O header for %s\n",
-               ok ? "PASS" : "FAIL", c->stem, image);
-        if (ok) ++found;
+        ok = !c->filterIssue && !c->partnerIssue &&
+             hxFilterMatch(c->plist, image, bundle, &reason, NULL) == HX_FILTER_MATCH &&
+             hxValidate(c->partner, &info, &reason) == 1;
+        break;
     }
+    printf("%s %s filter, pair and Mach-O header for %s\n", ok ? "PASS" : "FAIL", stem, image);
     hxDiscoverFree(&files);
-    return found == 2 ? 0 : 1;
+    return ok ? 0 : 1;
 }
 
 int main(int argc, char **argv) {
@@ -119,13 +140,18 @@ int main(int argc, char **argv) {
         puts(hxLoadSignatureDiagnostic(argv[2], text, sizeof text) ? text : "generic dlopen failure");
         return 0;
     }
+    if (argc == 7 && !strcmp(argv[1], "inspect"))
+        return inspectCandidate(argv[2], argv[3], argv[4], argv[5], argv[6]);
     if (argc != 3 && !(argc == 4 && !strcmp(argv[1], "run"))) return 2;
     fixtureDir = argv[2];
-    if (!strcmp(argv[1], "inspect")) return inspectInstalled(fixtureDir);
     if (strcmp(argv[1], "disabled") != 0) {
         unsetenv("HX_DISABLE");
         unsetenv("DISABLE_TWEAKS");
     }
+    // This bootstrap consumes both legacy variables during process startup.
+    // Supply them in the owned host immediately before the entry under test.
+    if (getenv("HX_TEST_MS_SAFE") && setenv("_MSSafeMode", "1", 1)) return 1;
+    if (getenv("HX_TEST_SAFE") && setenv("_SafeMode", "1", 1)) return 1;
     if (!strcmp(argv[1], "race")) return race();
     if (!strcmp(argv[1], "constructor")) {
         void *loader = dlopen(argv[2], RTLD_NOW | RTLD_LOCAL);

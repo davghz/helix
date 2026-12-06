@@ -13,7 +13,10 @@ extern "C" {
 
 typedef struct MSImage { void *image; } *MSImageRef;
 
+// A basename must identify a single loaded image.
 void *MSGetImageByName(const char *path);
+void  MSCloseImage(void *image);
+// Returns an export from this image, or a global export if image is NULL.
 void *MSFindSymbol(void *image, const char *name);
 void  MSHookFunction(void *symbol, void *replace, void **result);
 void  MSHookMessageEx(Class cls, SEL sel, IMP imp, IMP *result);

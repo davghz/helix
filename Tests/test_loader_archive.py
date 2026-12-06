@@ -76,7 +76,8 @@ def verify(deb, work):
                   (magic, cpu, kind) == (0xfeedfacf, 0x100000c, 6) and ids[1:] == [path])
     framework, loader = binaries[FRAMEWORK], binaries[LOADER]
     for binary, names in [
-        (framework, ("MSHookFunction", "MSHookMessageEx", "MSGetImageByName", "MSFindSymbol")),
+        (framework, ("MSHookFunction", "MSHookMessageEx", "MSHookClassPair", "MSGetImageByName", "MSCloseImage",
+                     "MSFindSymbol", "LHStrError", "LHOpenImage", "LHCloseImage", "LHFindSymbols")),
         (loader, ("HXLoaderRun", "HXLoaderRunDefaults", "HXLoaderVersion",
                   "HXLoaderPrepareV1", "HXLoaderCommitV1", "HXLoaderPlanFreeV1")),
     ]:

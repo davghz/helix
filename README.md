@@ -101,11 +101,11 @@ here and in `packages/`.
 ## Install
 
 ```sh
-sudo dpkg -i packages/com.davghz.helix_0.5.0_iphoneos-arm64.deb
+sudo dpkg -i packages/com.davghz.helix_0.5.1_iphoneos-arm64.deb
 ```
 
-The package's postinst requests a respring, because a new loader is only picked up
-by processes started after it lands.
+The package's postinst exits without restarting processes. A new process picks up
+the installed loader on its next launch.
 
 Back out to the previous loader at any time with the older archive.
 
@@ -114,9 +114,13 @@ Back out to the previous loader at any time with the older archive.
 All run on-device as `mobile`, no root:
 
 ```sh
-/var/jb/usr/bin/python3 -B Tests/test_loader.py           # 100 assertions
-/var/jb/usr/bin/python3 -B Tests/test_gaps.py             # 35 assertions
-/var/jb/usr/bin/python3 -B Tests/test_loader_archive.py packages/<deb>   # 21
+/var/jb/usr/bin/python3 -B Tests/test_loader.py
+/var/jb/usr/bin/python3 -B Tests/test_gaps.py
+/var/jb/usr/bin/python3 -B Tests/test_libhooker_images.py
+/var/jb/usr/bin/python3 -B Tests/test_image_lookup.py
+/var/jb/usr/bin/python3 -B Tests/test_ips_evidence.py
+/var/jb/usr/bin/python3 -B Tests/test_tweak_providers.py
+/var/jb/usr/bin/python3 -B Tests/test_loader_archive.py packages/<deb>
 ```
 
 Read live GUI evidence:
@@ -124,6 +128,33 @@ Read live GUI evidence:
 ```sh
 /var/jb/usr/bin/python3 -B Tools/read_gui_flights.py /var/mobile/Library/Helix
 ```
+
+The checkout reader also accepts `--incident PATH.ips`. It can identify a
+journaled tweak containing the reported faulting instruction when the process,
+image UUID, and instruction address agree. Determining the cause of the crash
+requires separate evidence.
+
+### Checking which library supplies a tweak’s hooks
+
+Run `python3 -B Tools/check_tweak_providers.py --live` to check the running
+processes on the arm64 device. This matches the executable path, PID, process
+start time, and boot identity against the journal. Omit `--live` to inspect
+retained launches. It checks
+each installed tweak against the recorded loader returns and the Mach-O imports
+of the installed binary and its required third-party libraries. It exits with status 1 when a provider is mixed or
+unverified. A wrapper that loads a second library dynamically needs independent
+evidence for the second library. A successful load alone establishes that the
+constructor returned.
+
+In the 0.5.1 candidate, `MSGetImageByName` accepts a loaded image path or a unique
+basename. `MSCloseImage` accepts a borrowed reference and leaves its lifetime with the
+caller. `MSFindSymbol` resolves public exports through dyld and accepts a null
+image for global exports. The framework also exports the libhooker calls
+`LHOpenImage`, `LHCloseImage`, `LHFindSymbols`, and `LHStrError`.
+`LHFindSymbols` writes every result and reports whether all names resolved.
+Private-symbol lookup remains unsupported. The loader
+also honors the ElleKit safe-mode marker and the two legacy safe-mode variables
+when they reach loader entry.
 
 ## Layout
 

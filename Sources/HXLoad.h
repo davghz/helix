@@ -18,10 +18,14 @@
 #ifndef HX_AUTO_SAFE_FLAG
 #define HX_AUTO_SAFE_FLAG "/var/mobile/Library/Helix/auto.safe"
 #endif
+#ifndef HX_ELLEKIT_SAFE_FLAG
+#define HX_ELLEKIT_SAFE_FLAG "/var/mobile/.eksafemode"
+#endif
 
 typedef enum {
-    HX_GATE_OPEN, HX_GATE_DISABLE, HX_GATE_DISABLE_TWEAKS, HX_GATE_BASE,
-    HX_GATE_MANUAL, HX_GATE_AUTO
+    HX_GATE_OPEN, HX_GATE_DISABLE, HX_GATE_DISABLE_TWEAKS,
+    HX_GATE_MS_SAFE, HX_GATE_SAFE, HX_GATE_BASE, HX_GATE_MANUAL, HX_GATE_AUTO,
+    HX_GATE_ELLEKIT
 } HXGate;
 HXGate hxLoadGateWith(char *(*env)(const char *), int (*probe)(const char *, struct stat *));
 HXGate hxLoadGate(void);

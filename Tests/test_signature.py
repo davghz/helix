@@ -23,7 +23,7 @@ def test_signature(work):
     env = dict(os.environ, HX_DISABLE="1", TMPDIR=str(work), CLANG_MODULE_CACHE_PATH=str(work))
     settings = {"HX_STATE_DIR": state, "HX_LOG_DIR": state, "HX_LOG_PATH": state / "loader.log",
                 "HX_SAFE_MODE_FLAG": work / "safe", "HX_MANUAL_SAFE_FLAG": work / "manual",
-                "HX_AUTO_SAFE_FLAG": work / "auto"}
+                "HX_AUTO_SAFE_FLAG": work / "auto", "HX_ELLEKIT_SAFE_FLAG": work / ".eksafemode"}
     flags = [f'-D{key}="{value}"' for key, value in settings.items()]
     host = work / "SignatureHost"
     compile_signed(host, ["-Werror", *flags, f"-DHX_PACKAGE_OWNER={os.getuid()}",

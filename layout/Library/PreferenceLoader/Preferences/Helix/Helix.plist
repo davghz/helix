@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>title</key>
+	<string>Helix</string>
+	<key>entry</key>
+	<dict>
+		<key>cell</key>
+		<string>PSLinkCell</string>
+		<key>label</key>
+		<string>Helix</string>
+		<key>bundle</key>
+		<string>HelixPrefs</string>
+		<key>detail</key>
+		<string>HXSettingsController</string>
+		<key>isController</key>
+		<true/>
+	</dict>
+	<key>items</key>
+	<array>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Crash quarantine</string>
+			<key>footerText</key>
+			<string>Helix quarantines a tweak for one process after this many consecutive attributed deaths. The checker applies the saved threshold on its next run.</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>label</key>
+			<string>Saved threshold</string>
+			<key>detail</key>
+			<string>PSListItemsController</string>
+			<key>defaults</key>
+			<string>com.davghz.helix</string>
+			<key>key</key>
+			<string>CrashThreshold</string>
+			<key>default</key>
+			<integer>3</integer>
+			<key>validTitles</key>
+			<array>
+				<string>1</string>
+				<string>2</string>
+				<string>3</string>
+				<string>4</string>
+				<string>5</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<integer>1</integer>
+				<integer>2</integer>
+				<integer>3</integer>
+				<integer>4</integer>
+				<integer>5</integer>
+			</array>
+			<key>get</key>
+			<string>saved:</string>
+			<key>set</key>
+			<string>save:specifier:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSTitleValueCell</string>
+			<key>label</key>
+			<string>Currently active</string>
+			<key>get</key>
+			<string>active:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>Restore the saved threshold to 3. Your crash history and quarantines are kept.</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Restore default threshold...</string>
+			<key>action</key>
+			<string>confirmReset:</string>
+		</dict>
+	</array>
+</dict>
+</plist>

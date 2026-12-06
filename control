@@ -1,6 +1,6 @@
 Package: com.davghz.helix
 Name: Helix
-Version: 0.5.0
+Version: 0.5.1
 Architecture: iphoneos-arm64
 Description: Tweak injection layer for rootless iOS. Provides a CydiaSubstrate-compatible ABI and owns the system tweak loader.
 Maintainer: davghz

@@ -231,13 +231,40 @@ def describe(flight):
             "incompleteProcessIdentity": bool(flight.records[0][28] & 1)}
 
 
+def read_incident(path, flights):
+    if __package__:
+        from .ips_evidence import correlate_incident
+    else:
+        from ips_evidence import correlate_incident
+    with open_spool(path) as stream:
+        if stream is None:
+            raise FileNotFoundError(path)
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > FILE_LIMIT:
+            raise ValueError("invalid or oversized IPS file")
+        header = json.loads(stream.readline(16384), object_pairs_hook=unique_fields)
+        if str(header["bug_type"]) != "309":
+            return {"disposition": "not_assessed", "reason": "not_a_crash_report"}
+        body = stream.read(FILE_LIMIT + 1)
+        if len(body) > FILE_LIMIT:
+            raise ValueError("oversized IPS file")
+    return correlate_incident(flights, header, json.loads(body, object_pairs_hook=unique_fields))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("state", type=Path, help="directory containing gui-flight.spool and its backup")
+    parser.add_argument("--incident", type=Path, help="compare one iOS JSON .ips crash report with the retained launches")
     args = parser.parse_args()
     try:
         flights, rejected, skipped = scan(args.state)
-    except (OSError, ValueError) as exc:
+        output = {"flights": {key: describe(f) for key, f in flights.items()},
+                  "rejectedLaunches": rejected, "unframedBytes": skipped}
+        if args.incident:
+            evidence = read_incident(args.incident, flights)
+            output["incidentEvidence"] = evidence
+            if "launchUUID" in evidence:
+                output["flights"][evidence["launchUUID"]]["crashDisposition"] = evidence["disposition"]
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError) as exc:
         parser.exit(1, f"{exc}\n")
-    print(json.dumps({"flights": {key: describe(f) for key, f in flights.items()},
-                      "rejectedLaunches": rejected, "unframedBytes": skipped}, indent=2))
+    print(json.dumps(output, indent=2))

@@ -31,14 +31,14 @@ def check(label, condition):
 def run_tests(work):
     state, tweaks, marker = (work / name for name in ("state", "tweaks", "marker"))
     log = state / "loader.log"
-    safe = [work / name for name in ("bootstrap.safe", "manual.safe", "auto.safe")]
+    safe = [work / name for name in ("bootstrap.safe", "manual.safe", "auto.safe", ".eksafemode")]
     alias = work / "tweaks-alias"
     tweaks.mkdir()
     alias.symlink_to(tweaks)
     env = dict(os.environ, HX_DISABLE="1", TMPDIR=str(work), HX_TEST_MARKER=str(marker))
     flags = [f'-D{key}="{value}"' for key, value in [
         ("HX_STATE_DIR", state), ("HX_LOG_DIR", state), ("HX_LOG_PATH", log), ("HX_SAFE_MODE_FLAG", safe[0]),
-        ("HX_MANUAL_SAFE_FLAG", safe[1]), ("HX_AUTO_SAFE_FLAG", safe[2]),
+        ("HX_MANUAL_SAFE_FLAG", safe[1]), ("HX_AUTO_SAFE_FLAG", safe[2]), ("HX_ELLEKIT_SAFE_FLAG", safe[3]),
         ("HX_TWEAK_DIR", alias), ("HX_TWEAK_DIR_ALT", tweaks)]]
     flags.extend(["-Werror", f"-DHX_PACKAGE_OWNER={os.getuid()}"])
 
@@ -47,8 +47,8 @@ def run_tests(work):
         compile_signed(path, args)
         return path
 
-    def run(*args, **kw):
-        return subprocess.run(args, check=True, env=env, text=True, timeout=45, **kw)
+    def run(*args, child_env=env, **kw):
+        return subprocess.run(args, check=True, env=child_env, text=True, timeout=45, **kw)
 
     check("loader tests run on device as mobile", os.getuid() == 501)
     real = compile("real.dylib", ["-dynamiclib", "-DHX_FIXTURE_PASSIVE", "Tests/FlightFixture.c"])
@@ -73,7 +73,13 @@ def run_tests(work):
     fixture = compile("fixture.dylib", ["-dynamiclib", "Tests/HXTransactionFixture.c"])
     legacy = compile("legacy", [*flags, "Tests/FlightHost.c", *FLIGHT, *LOADER_LIBS])
     run(host, "gates")
-    run(host, "inspect", "/var/jb/usr/lib/TweakInject")
+    installed = (Path("/var/jb/usr/lib/TweakInject"), Path("/var/jb/Library/MobileSubstrate/DynamicLibraries"))
+    run(host, "inspect", *installed, "PreferenceLoader", "Preferences", "com.apple.Preferences")
+    for stem in ("HermesPresence", "SatinLock", "SnowCover15"):
+        if any(os.path.lexists(root / (stem + suffix)) for root in installed for suffix in (".dylib", ".plist")):
+            run(host, "inspect", *installed, stem, "SpringBoard", "com.apple.springboard")
+        else:
+            print(f"SKIP optional installed SpringBoard tweak {stem} is absent", flush=True)
 
     def reset(provision=True):
         if state.exists():
@@ -104,6 +110,13 @@ def run_tests(work):
         return run(host, mode, tweaks, capture_output=True).stdout
 
     candidate("Alpha")
+    run(host, "inspect", tweaks, alias, "Alpha", "SpringBoard", "com.apple.springboard")
+    for key, fixture_key in (("_MSSafeMode", "HX_TEST_MS_SAFE"), ("_SafeMode", "HX_TEST_SAFE")):
+        requested = dict(env, **{fixture_key: "1"})
+        explicit = run(host, "run", tweaks, child_env=requested, capture_output=True)
+        run(host, "constructor", constructor, child_env=requested)
+        check(f"{key}=1 blocks explicit and default entry before scanning",
+              "safe=1 scanned=0" in explicit.stdout and not state.exists() and not marker.exists())
     check("explicit disabled entry writes no log, flight or constructor marker",
           "safe=1 scanned=0" in host_run("disabled") and not state.exists() and not marker.exists())
     for flag in safe:
@@ -202,6 +215,17 @@ def run_tests(work):
                 if proc.poll() is None:
                     proc.kill()
 
+    try:
+        output = paused(safe[3].touch)
+        check("ElleKit marker raised after preparation prevents all constructors at commit",
+              "rc=-1 safe=1" in output and not marker.exists() and
+              transitions() == [(1, 0xFFFFFFFF)])
+    finally:
+        safe[3].unlink(missing_ok=True)
+
+    reset()
+    candidate("Alpha")
+    candidate("Beta", dylib=real)
     output = paused(lambda: (tweaks / "Beta.dylib").rename(tweaks / "hidden"))
     check("replacement of a later file before commit invokes zero constructors",
           "rc=-1 safe=0" in output and not marker.exists() and transitions()[-1][0] == 5 and

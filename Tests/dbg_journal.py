@@ -17,7 +17,7 @@ env = dict(os.environ, HX_DISABLE="1", TMPDIR=str(work), HX_TEST_MARKER=str(mark
 flags = [f'-D{k}="{v}"' for k, v in [
     ("HX_STATE_DIR", state), ("HX_LOG_PATH", state / "loader.log"),
     ("HX_SAFE_MODE_FLAG", work / "b.safe"), ("HX_MANUAL_SAFE_FLAG", work / "m.safe"),
-    ("HX_AUTO_SAFE_FLAG", work / "a.safe"),
+    ("HX_AUTO_SAFE_FLAG", work / "a.safe"), ("HX_ELLEKIT_SAFE_FLAG", work / ".eksafemode"),
     ("HX_TWEAK_DIR", tweaks), ("HX_TWEAK_DIR_ALT", tweaks)]]
 flags += ["-Werror", f"-DHX_PACKAGE_OWNER={os.getuid()}"]
 LOADER = ["Sources/HelixLoader.c", "Sources/HXLog.c", "Sources/HXFilter.c",

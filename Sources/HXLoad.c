@@ -11,10 +11,17 @@
 HXGate hxLoadGateWith(char *(*env)(const char *), int (*probe)(const char *, struct stat *)) {
     if (env("HX_DISABLE")) return HX_GATE_DISABLE;
     if (env("DISABLE_TWEAKS")) return HX_GATE_DISABLE_TWEAKS;
+    const char *msSafe = env("_MSSafeMode");
+    if (msSafe && strtol(msSafe, NULL, 10) == 1) return HX_GATE_MS_SAFE;
+    const char *safe = env("_SafeMode");
+    if (safe && strtol(safe, NULL, 10) == 1) return HX_GATE_SAFE;
     const char *const flags[] = {HX_SAFE_MODE_FLAG, HX_MANUAL_SAFE_FLAG, HX_AUTO_SAFE_FLAG};
     struct stat st;
     for (size_t i = 0; i < sizeof flags / sizeof flags[0]; ++i)
         if (probe(flags[i], &st) == 0 || errno != ENOENT) return HX_GATE_BASE + i;
+    // ElleKit checks for an observable marker in mobile's home. A sandbox
+    // can deny this lookup even during a normal launch.
+    if (probe(HX_ELLEKIT_SAFE_FLAG, &st) == 0) return HX_GATE_ELLEKIT;
     return HX_GATE_OPEN;
 }
 

@@ -13,9 +13,11 @@ from Tools.build_tools import compile_signed, build_tools, STORE, PREFS, PANE_HO
 ROOT = Path(__file__).resolve().parent
 FRAMEWORK = Path("Library/Frameworks/Helix.framework")
 INSTALL_NAME = f"/var/jb/{FRAMEWORK}/Helix"
-SOURCES = ["Sources/HelixSubstrate.c", *STORE]
+SOURCES = ["Sources/HelixSubstrate.c", "Sources/HelixLibhooker.c", *STORE]
 DEVICE_SDK = Path("/var/jb/usr/share/SDKs/iPhoneOS.sdk")
-EXPORTS = {"_MSHookFunction", "_MSHookMessageEx", "_MSGetImageByName", "_MSFindSymbol"}
+EXPORTS = {"_MSHookFunction", "_MSHookMessageEx", "_MSHookClassPair", "_MSGetImageByName",
+           "_MSCloseImage", "_MSFindSymbol", "_LHStrError", "_LHOpenImage", "_LHCloseImage",
+           "_LHFindSymbols"}
 
 # Both the package and the constructorless test host use the same runtime.
 LOADER_SOURCES = ["Sources/HelixLoader.c", "Sources/HXFilter.c", "Sources/HXValidate.c",
