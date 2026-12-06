@@ -10,7 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from Tools.build_tools import FLIGHT, PREFS, compile_signed
+from Tools.build_tools import ATTRIB, compile_signed
 
 
 def check(label, condition):
@@ -24,7 +24,7 @@ def exercise(work):
     transport = ["-DCFPreferencesCopyAppValue=HXTestCopy", "-DCFPreferencesSetAppValue=HXTestSet",
                  "-DCFPreferencesAppSynchronize=HXTestSync", "Tests/PreferenceFixture.m",
                  "-fobjc-arc", "-framework", "Foundation"]
-    compile_signed(checker, ["Tools/hx_attrib.c", *transport, *FLIGHT, *PREFS])
+    compile_signed(checker, [*transport, *ATTRIB])
     state = work / "state"
     current = state / "gui-flight.spool"
     previous = state / "gui-flight.spool.1"

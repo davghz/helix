@@ -1,0 +1,19 @@
+#!/var/jb/usr/bin/bash
+# Stop the hx_attrib observer before its files go away. Removing the replace
+# package also removes the CydiaSubstrate/libhooker paths: install ElleKit (or
+# the coexist Helix with ElleKit) in the same transaction. Never fails.
+LABEL=com.davghz.helix.attrib
+PLIST=/var/jb/Library/LaunchDaemons/$LABEL.plist
+
+case "$1" in
+remove|deconfigure)
+    if command -v launchctl >/dev/null 2>&1; then
+        launchctl bootout "system/$LABEL" >/dev/null 2>&1 ||
+            launchctl unload "$PLIST" >/dev/null 2>&1 || true
+    fi
+    if [ "$1" = remove ]; then
+        echo "Helix: removing the substrate provider. Install ElleKit so tweaks and Dopamine's rootlesshooks keep loading."
+    fi
+    ;;
+esac
+exit 0

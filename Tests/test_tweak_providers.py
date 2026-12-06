@@ -98,11 +98,13 @@ class ProviderCheckTests(unittest.TestCase):
         self.image.write_bytes(b"new contents")
         self.assertFalse(self.audit([flight])[0])
 
-    def test_stub_and_lookup_only_fail(self):
-        for symbol in ("_MSHookFunction", "_MSFindSymbol"):
-            passed, detail = self.audit([self.flight()], bindings=f"(undefined) external {symbol} (from Helix)")
-            self.assertFalse(passed)
-            self.assertIn("unsupported" if symbol == "_MSHookFunction" else "no static hooking", detail)
+    def test_function_hook_passes_lookup_only_fails(self):
+        # MSHookFunction is real since the hook engine landed.
+        passed, detail = self.audit([self.flight()], bindings="(undefined) external _MSHookFunction (from Helix)")
+        self.assertTrue(passed, detail)
+        passed, detail = self.audit([self.flight()], bindings="(undefined) external _MSFindSymbol (from Helix)")
+        self.assertFalse(passed)
+        self.assertIn("no static hooking", detail)
 
     def test_recent_failure_or_incomplete_attempt(self):
         for phase in ("FAILED", "BEGIN"):

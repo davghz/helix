@@ -1,6 +1,8 @@
 #import <Foundation/Foundation.h>
 #include "HelixStore.h"
 #include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -56,6 +58,37 @@ static int unquarantine(HXGenome *g, const char *image, const char *tweak) {
     return 0;
 }
 
+#define HX_ELLEKIT_SAFE_FLAG "/var/mobile/.eksafemode"
+
+// The loader's automatic flag is <state>/auto.safe. ElleKit's marker is only
+// touched for the production state directory, never for a test directory.
+static int safeMode(const char *dir, const char *action) {
+    char flag[PATH_MAX];
+    if (snprintf(flag, sizeof flag, "%s/auto.safe", dir) >= (int)sizeof flag) { errno = ENAMETOOLONG; return -1; }
+    bool production = !strcmp(dir, HX_STATE_DIR);
+    if (!action) {
+        struct stat st;
+        bool helix = !lstat(flag, &st), ellekit = production && !lstat(HX_ELLEKIT_SAFE_FLAG, &st);
+        printf("safe mode %s (helix auto flag: %s, ElleKit marker: %s)\n", helix || ellekit ? "on" : "off",
+               helix ? "present" : "absent", production ? (ellekit ? "present" : "absent") : "not checked");
+        return 0;
+    }
+    if (!strcmp(action, "on")) {
+        if (mkdir(dir, 0755) && errno != EEXIST) return -1;
+        int fd = open(flag, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
+        if (fd < 0) return -1;
+        const char text[] = "Helix safe mode: requested with hx_state safe-mode on\n";
+        bool ok = write(fd, text, sizeof text - 1) == (ssize_t)(sizeof text - 1);
+        if (close(fd) || !ok) return -1;
+        puts("Safe mode on: tweaks stay unloaded in new processes. Respring to apply.");
+        return 0;
+    }
+    if (unlink(flag) && errno != ENOENT) return -1;
+    if (production && unlink(HX_ELLEKIT_SAFE_FLAG) && errno != ENOENT) return -1;
+    puts("Safe mode off: new processes load tweaks again. Respring to apply.");
+    return 0;
+}
+
 static int run(int argc, char **argv) {
     const char *dir = HX_STATE_DIR;
     if (argc >= 3 && !strcmp(argv[1], "--state-dir")) {
@@ -63,11 +96,18 @@ static int run(int argc, char **argv) {
         argc -= 2;
         argv += 2;
     }
+    if (argc >= 2 && !strcmp(argv[1], "safe-mode")) {
+        bool valid = argc == 2 || (argc == 3 && (!strcmp(argv[2], "on") || !strcmp(argv[2], "off")));
+        if (!valid) { fputs("usage: hx_state [--state-dir DIR] safe-mode [on|off]\n", stderr); return 2; }
+        int rc = safeMode(dir, argc == 3 ? argv[2] : NULL);
+        if (rc) perror("hx_state safe-mode");
+        return rc ? 1 : 0;
+    }
     bool json = argc == 2 && !strcmp(argv[1], "--json");
     bool reset = argc == 2 && !strcmp(argv[1], "reset");
     bool retry = (argc == 3 || argc == 4) && !strcmp(argv[1], "unquarantine");
     if (argc != 1 && !json && !reset && !retry) {
-        fputs("usage: hx_state [--state-dir DIR] [--json | reset | unquarantine PROCESS [TWEAK]]\n", stderr);
+        fputs("usage: hx_state [--state-dir DIR] [--json | reset | unquarantine PROCESS [TWEAK] | safe-mode [on|off]]\n", stderr);
         return 2;
     }
     HXGenome *g = malloc(sizeof *g);

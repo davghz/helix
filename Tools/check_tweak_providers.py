@@ -205,9 +205,6 @@ def audit_bindings(entry, entry_headers, exports):
             target = targets.get(names[0]) if len(names) == 1 else None
             if target == helix and target != ellekit and symbol in exports:
                 provider = "Helix (direct)" if names[0] == str(HELIX) else "Helix (installed alias)"
-                if symbol == "_MSHookFunction":
-                    passed = False
-                    provider += " (unsupported in Helix 0.5)"
             else:
                 passed = False
                 provider = "ElleKit" if target == ellekit else "unverified"

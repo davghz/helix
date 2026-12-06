@@ -1,0 +1,25 @@
+# Public ABI of Helix.framework, passed to ld64 as -exported_symbols_list.
+# Everything else (store, blob, flight and hook-engine internals) stays local.
+# Wildcards never fail the link when a family has no member yet.
+#
+# CydiaSubstrate (MSHookFunction, MSHookMessageEx, MSFindSymbol, ...)
+_MS*
+# libhooker (LHStrError, LHOpenImage, LHFindSymbols, LHHookFunctions, ...)
+_LH*
+# libblackjack (LBHookMessage)
+_LB*
+# Substitute, if provided
+_substitute_*
+# Helix hook-engine extensions (HelixSubstrate.h, HXHookRebind.h). Listed
+# exactly: the hx_* engine internals must stay local.
+_HXHookFunction
+_HXHookSetThreadSafety
+_HXHookLastError
+_HXHookMemoryRaw
+_HXHookMemoryRawFallback
+_HXRebindSymbols
+_hx_apply_interpose
+# Documented genome source API (HelixDNA.h V2 names and the 0.3.0 names in
+# HelixCompat.c). No in-tree or installed client imports them today; they are
+# kept so an out-of-tree 0.3.0 client keeps binding.
+_hxGenome*

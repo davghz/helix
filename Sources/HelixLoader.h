@@ -10,7 +10,7 @@
 
 #include <stdint.h>
 
-#define HX_LOADER_VERSION "0.5.1"
+#define HX_LOADER_VERSION "0.5.2"
 #define HX_MAX_RESULTS 256
 
 // Outcome codes for one candidate pair.
@@ -50,7 +50,8 @@ typedef struct {
 } HXLoaderReport;
 
 // Scan `dir` as `image`/`bundleID`. Returns the number of tweaks loaded, or a
-// negative value on refusal or an incomplete transaction. Inspect out->loaded.
+// negative value only on refusal (safe mode, EALREADY, preparation failure).
+// A per-tweak problem skips that tweak and is reported in out->results.
 __attribute__((visibility("default")))
 int HXLoaderRun(const char *dir, const char *image, const char *bundleID,
                 HXLoaderReport *out);

@@ -12,6 +12,11 @@
 #define HX_LOG_DIR "/var/mobile/Library/Helix"
 #endif
 
+// Owner given to a log or state directory that a root process creates.
+#ifndef HX_LOG_OWNER_UID
+#define HX_LOG_OWNER_UID 501
+#endif
+
 typedef struct {
     const char *image;
     const char *bundleID;

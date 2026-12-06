@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from Tools.build_tools import FLIGHT, PANE_HOST_SYMBOLS, PREFS, STORE, compile_signed
+from Tools.build_tools import ATTRIB, FLIGHT, PANE_HOST_SYMBOLS, PREFS, STORE, compile_signed
 
 PASSED = 0
 
@@ -60,7 +60,7 @@ def run_tests(work):
     compile_signed(fixture, ["-dynamiclib", "Tests/FlightFixture.c"])
     images = [fixture]
     checker = work / "checker"
-    compile_signed(checker, [*flags, *transport, "Tools/hx_attrib.c", *FLIGHT, *PREFS])
+    compile_signed(checker, [*flags, *transport, *ATTRIB])
     base = ROOT / "Layout/Library"
     bundle = work / "HelixPrefs.bundle"
     shutil.copytree(base / "PreferenceBundles/HelixPrefs.bundle", bundle)

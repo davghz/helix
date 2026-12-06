@@ -1,4 +1,5 @@
 #include "HelixFlight.h"
+#include "HXAttribute.h"
 #include "HelixPreferences.h"
 #include "HXSpool.h"
 #include <copyfile.h>
@@ -92,5 +93,8 @@ int main(int argc, char **argv) {
         threshold = 0;
     }
     if (hxFlightCheck(path, threshold)) { perror("hx_attrib"); return 1; }
-    return invalid || spoolError ? 1 : 0;
+    // Deaths inside a v3 BEGIN window feed pair quarantine (HXAttribute.h).
+    int attributionError = hxAttributeJournals(path);
+    if (attributionError) perror("hx_attrib attribution");
+    return invalid || spoolError || attributionError ? 1 : 0;
 }

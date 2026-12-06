@@ -16,6 +16,8 @@ HOOK = ["Sources/HXHookArm64.c", "Sources/HXHookPatch.c", "Sources/HXHook.c",
         "Sources/HXHookSymbols.c", "Sources/HXHookRebind.c"]
 FLIGHT = STORE + ["Sources/HelixFlight.c"]
 PREFS = ["Sources/HelixPreferences.c", "-framework", "CoreFoundation"]
+# hx_attrib: legacy flight sweep plus v3 journal crash attribution.
+ATTRIB = ["Tools/hx_attrib.c", "Sources/HXAttribute.m", *FLIGHT, *PREFS, "-framework", "Foundation"]
 # PreferenceLoader (or the fixture host) supplies the pane's superclass.
 PANE_HOST_SYMBOLS = ["-Wl,-U,_OBJC_CLASS_$_PSListController",
                      "-Wl,-U,_OBJC_METACLASS_$_PSListController"]
@@ -30,7 +32,7 @@ def compile_signed(output, args):
 
 
 def build_tools():
-    compile_signed(TOOLS / "hx_attrib", ["Tools/hx_attrib.c", *FLIGHT, *PREFS])
+    compile_signed(TOOLS / "hx_attrib", ATTRIB)
     compile_signed(TOOLS / "hx_state", ["Tools/hx_state.m", *STORE, "-framework", "Foundation"])
 
 

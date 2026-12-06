@@ -1,0 +1,13 @@
+Package: com.davghz.helix
+Name: Helix
+Version: 0.5.2+replace
+Architecture: iphoneos-arm64
+Description: Tweak injection layer for rootless iOS. Replaces ElleKit: owns the system tweak loader and the CydiaSubstrate, libsubstrate, libhooker, libblackjack and TweakInject ABI paths.
+Maintainer: davghz
+Author: davghz
+Section: System
+Pre-Depends: dpkg (>= 1.19.1)
+Depends: firmware (>= 15.0), preferenceloader
+Provides: mobilesubstrate (= 99), org.coolstar.libhooker (= 1.6.9)
+Conflicts: ellekit, mobilesubstrate, org.coolstar.libhooker, com.ex.substitute, science.xnu.substitute, com.saurik.substrate.safemode
+Replaces: ellekit, mobilesubstrate, org.coolstar.libhooker, com.ex.libsubstitute

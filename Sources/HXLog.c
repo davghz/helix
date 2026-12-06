@@ -24,9 +24,20 @@ bool hxLogIsGUI(const HXLogIdentity *id) {
            !strcmp(value(id->image), "Preferences");
 }
 
+// The log is evidence, so nobody but its owner may rewrite it: mode 0644,
+// owned by mobile. A root process that creates it (or meets a legacy
+// root-owned one) hands it to mobile, so GUI processes keep appending to the
+// main log; root can always append. A mobile process repairs a legacy 0666 log.
+static void ownLog(int fd, const struct stat *st, bool created) {
+    if (geteuid() == 0 && (created || st->st_uid == 0))
+        (void)fchown(fd, HX_LOG_OWNER_UID, HX_LOG_OWNER_UID);
+    if (created || ((st->st_uid == geteuid() || geteuid() == 0) && (st->st_mode & 07777) != 0644))
+        (void)fchmod(fd, 0644);
+}
+
 static int openLogFile(int dir, const char *name) {
     int flags = O_WRONLY | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
-    int fd = openat(dir, name, flags | O_CREAT | O_EXCL, 0666);
+    int fd = openat(dir, name, flags | O_CREAT | O_EXCL, 0644);
     bool created = fd >= 0;
     if (!created && errno == EEXIST) fd = openat(dir, name, flags);
     if (fd < 0) return -1;
@@ -36,11 +47,7 @@ static int openLogFile(int dir, const char *name) {
         errno = EINVAL;
         rc = -1;
     }
-    // Override umask on creation. When its owner next appends to a legacy
-    // 0644 log, repair that same open inode for subsequent mobile launches.
-    if (!rc && created) rc = fchmod(fd, 0666);
-    else if (!rc && st.st_uid == geteuid() && (st.st_mode & 07777) == 0644)
-        (void)fchmod(fd, 0666);
+    if (!rc) ownLog(fd, &st, created);
     if (!rc) return fd;
     int error = errno;
     close(fd);
@@ -55,6 +62,9 @@ static int logDirectory(const char *path) {
     bool created = !mkdir(path, 0755);
     if (!created && errno != EEXIST) return -1;
     dir = open(path, flags);
+    // A root process must not leave mobile's state directory root-owned:
+    // hx_attrib, hx_state and the pane all write there as mobile.
+    if (dir >= 0 && created && geteuid() == 0) (void)fchown(dir, HX_LOG_OWNER_UID, HX_LOG_OWNER_UID);
     if (dir >= 0 && created && fchmod(dir, 0755)) {
         int error = errno;
         close(dir);

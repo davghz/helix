@@ -1,0 +1,21 @@
+#!/var/jb/usr/bin/bash
+# Helix (replace): if an upgrade from the coexist package is rolled back,
+# restore the TweakLoader.dylib diversion that preinst removed, so the old
+# coexist package and ElleKit keep their non-overlapping ownership.
+PKG=com.davghz.helix
+LOADER=/var/jb/usr/lib/TweakLoader.dylib
+DIVERTED=$LOADER.ellekit
+
+case "$1" in
+abort-upgrade)
+    case "$2" in
+    *+replace*) ;;
+    *)
+        if [ "$(dpkg-divert --listpackage "$LOADER")" != "$PKG" ]; then
+            dpkg-divert --package "$PKG" --add --no-rename --divert "$DIVERTED" "$LOADER" || true
+        fi
+        ;;
+    esac
+    ;;
+esac
+exit 0

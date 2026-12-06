@@ -8,10 +8,14 @@ import plistlib
 import re
 import struct
 import subprocess
+import sys
 import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from Tools.packaging import REPLACE_LINKS, SCRIPTS, check_exports, stage_variant
+import Tools.packaging as packaging
 LLVM = Path("/var/jb/usr/lib/llvm-16/bin")
 FRAMEWORK = "/var/jb/Library/Frameworks/Helix.framework/Helix"
 LOADER = "/var/jb/usr/lib/TweakLoader.dylib"
@@ -39,6 +43,41 @@ def archive(deb, switch, work):
 
 def member_map(tar):
     return {"/" + entry.name.removeprefix("./"): entry for entry in tar}
+
+
+def check_exported(binary):
+    try:
+        check_exports(binary)
+        return True
+    except ValueError as error:
+        print(error)
+        return False
+
+
+def verify_replace_stage(work):
+    """Stage the replace variant without its MSHookFunction gate (no deb is
+    built) to check the ABI takeover layout, then check the gate refuses."""
+    stage = work / "replace-stage"
+    stage.mkdir()
+    real_gate = packaging.replace_gate
+    packaging.replace_gate = lambda framework: None
+    try:
+        fields = stage_variant(stage, "replace", None)
+    finally:
+        packaging.replace_gate = real_gate
+    links = {rel: os.readlink(stage / rel) for rel in REPLACE_LINKS if (stage / rel).is_symlink()}
+    check("replace stage links CydiaSubstrate, libsubstrate, libhooker, libblackjack to Helix "
+          "and TweakInject.dylib to TweakLoader",
+          links == REPLACE_LINKS and (stage / "var/jb/usr/lib/TweakInject").is_dir() and
+          fields["Version"].endswith("+replace"))
+    env = dict(os.environ)
+    env.pop("HX_REPLACE_READY", None)
+    gated = subprocess.run([sys.executable, str(ROOT / "build.py"), "--variant", "replace",
+                            "--output-dir", str(work / "gated")], capture_output=True, text=True,
+                           env=env, cwd=ROOT, timeout=600)
+    check("replace variant refuses to build while MSHookFunction is unproven",
+          gated.returncode != 0 and "replace variant is gated" in gated.stdout + gated.stderr and
+          not list(work.glob("gated/*.deb")))
 
 
 def verify(deb, work):
@@ -108,17 +147,52 @@ def verify(deb, work):
           not protect_calls.intersection(framework_symbols)
           and not {"_hx_relocate", "_hx_patch_write", "_hx_hook_function", "_hx_plan_hook"}.intersection(framework_exports))
 
+    check("framework exports only the public ABI families (Sources/Helix.exports)",
+          check_exported(framework))
     with archive(deb, "--ctrl-tarfile", work) as tar:
-        postinst = member_map(tar).get("/postinst")
-        lines = tar.extractfile(postinst).read().decode("ascii").splitlines() if postinst else []
-        commands = [s for line in lines if (s := line.strip()) and not s.startswith("#")]
-        check("package configuration has no activation or restart command",
-              not postinst or (lines[:1] == ["#!/var/jb/usr/bin/bash"] and commands in ([], ["exit 0"])))
+        control = member_map(tar)
+        fields = {}
+        for line in tar.extractfile(control["/control"]).read().decode().splitlines():
+            name, _, value = line.partition(":")
+            fields[name.strip()] = value.strip()
+        scripts = {name: tar.extractfile(control["/" + name]).read().decode("ascii")
+                   for name in SCRIPTS if "/" + name in control}
+        modes = {name: control["/" + name].mode for name in scripts}
+    variant = "replace" if "+replace" in fields.get("Version", "") else "coexist"
+    check(f"{variant}: all four maintainer scripts are bash and executable",
+          set(scripts) == set(SCRIPTS) and all(m == 0o755 for m in modes.values()) and
+          all(text.startswith("#!/var/jb/usr/bin/bash\n") for text in scripts.values()))
+    # Commands only: drop comments and quoted messages such as "next userspace reboot".
+    body = "\n".join(re.sub(r'"[^"]*"', '""', line) for text in scripts.values()
+                     for line in text.splitlines() if not line.lstrip().startswith("#"))
+    check(f"{variant}: no maintainer script restarts SpringBoard or userspace",
+          not re.search(r"\b(killall|sbreload|ldrestart|reboot|userspace|kickstart|uicache)\b", body))
+    check(f"{variant}: postinst bootstraps the attribution job idempotently and never fails",
+          f"launchctl bootstrap system" in scripts["postinst"] and "bootout" in scripts["postinst"] and
+          scripts["postinst"].rstrip().endswith("exit 0") and "set -e" not in scripts["postinst"])
+    check(f"{variant}: prerm boots the job out only on remove/deconfigure",
+          "remove|deconfigure)" in scripts["prerm"] and "bootout" in scripts["prerm"])
+    if variant == "coexist":
+        check("coexist: depends on ellekit, never Replaces/Conflicts/Provides it",
+              "ellekit" in fields["Depends"] and not {"Replaces", "Conflicts", "Provides"} & set(fields))
+        check("coexist: TweakLoader.dylib is diverted in preinst and restored in postrm",
+              "dpkg-divert --package \"$PKG\" --add" in scripts["preinst"] and
+              "--remove" in scripts["postrm"] and "libinjector.dylib" in scripts["postrm"])
+    else:
+        check("replace: Provides mobilesubstrate (= 99) and org.coolstar.libhooker (= 1.6.9)",
+              fields.get("Provides") == "mobilesubstrate (= 99), org.coolstar.libhooker (= 1.6.9)")
+        check("replace: Conflicts and Replaces ellekit, no Depends on it",
+              "ellekit" in fields["Conflicts"] and "ellekit" in fields["Replaces"] and
+              "ellekit" not in fields["Depends"])
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("deb", type=Path)
+    parser.add_argument("--replace-stage", action="store_true",
+                        help="also stage the replace variant and check its build gate")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(dir=ROOT) as temp:
         verify(args.deb.resolve(strict=True), Path(temp))
+        if args.replace_stage:
+            verify_replace_stage(Path(temp))

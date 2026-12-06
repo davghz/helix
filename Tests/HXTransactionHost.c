@@ -48,13 +48,31 @@ static int gateTests(void) {
         printf("%s %s\n", pass ? "PASS" : "FAIL", labels[stopAt]);
         if (!pass) return 1;
     }
-    for (stopAt = HX_GATE_BASE; stopAt <= HX_GATE_AUTO; ++stopAt) {
+    for (stopAt = HX_GATE_BASE; stopAt <= HX_GATE_MANUAL; ++stopAt) {
         calls = 0;
         statError = EACCES;
         int pass = hxLoadGateWith(mockEnv, mockFlag) == stopAt && calls == stopAt;
-        printf("%s indeterminate stat at gate %d stops immediately\n", pass ? "PASS" : "FAIL", stopAt);
+        printf("%s indeterminate stat at jailbreak-owned gate %d stops immediately\n", pass ? "PASS" : "FAIL", stopAt);
         if (!pass) return 1;
     }
+    // A container sandbox denies mobile's Library: the automatic flag reads
+    // as absent and the launch proceeds to the ElleKit marker and loads.
+    const int denials[] = {EACCES, EPERM};
+    for (size_t i = 0; i < 2; ++i) {
+        stopAt = HX_GATE_AUTO;
+        calls = 0;
+        statError = denials[i];
+        int pass = hxLoadGateWith(mockEnv, mockFlag) == HX_GATE_OPEN && calls == HX_GATE_ELLEKIT;
+        printf("%s sandbox denial (%s) of the automatic flag is not safe mode\n", pass ? "PASS" : "FAIL",
+               denials[i] == EACCES ? "EACCES" : "EPERM");
+        if (!pass) return 1;
+    }
+    stopAt = HX_GATE_AUTO;
+    calls = 0;
+    statError = EIO;
+    int ioPass = hxLoadGateWith(mockEnv, mockFlag) == HX_GATE_AUTO && calls == HX_GATE_AUTO;
+    printf("%s other indeterminate stat of the automatic flag still stops\n", ioPass ? "PASS" : "FAIL");
+    if (!ioPass) return 1;
     stopAt = HX_GATE_ELLEKIT;
     calls = 0;
     int pass = hxLoadGateWith(mockEnv, mockFlag) == HX_GATE_OPEN && calls == stopAt;
@@ -153,10 +171,14 @@ int main(int argc, char **argv) {
     if (getenv("HX_TEST_MS_SAFE") && setenv("_MSSafeMode", "1", 1)) return 1;
     if (getenv("HX_TEST_SAFE") && setenv("_SafeMode", "1", 1)) return 1;
     if (!strcmp(argv[1], "race")) return race();
-    if (!strcmp(argv[1], "constructor")) {
+    if (!strcmp(argv[1], "constructor") || !strcmp(argv[1], "constructor-wait")) {
         void *loader = dlopen(argv[2], RTLD_NOW | RTLD_LOCAL);
         if (!loader) { fprintf(stderr, "%s\n", dlerror()); return 1; }
-        return 0;
+        if (!strcmp(argv[1], "constructor")) return 0;
+        // Stay resident like SpringBoard so the parent can deliver a signal.
+        puts("ready");
+        fflush(stdout);
+        for (;;) pause();
     }
     HXLoaderReport *r = calloc(1, sizeof *r);
     if (!r) return 1;

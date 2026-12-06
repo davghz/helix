@@ -8,6 +8,8 @@ import struct
 import subprocess
 import tempfile
 from Tools.build_tools import compile_signed, build_tools, STORE, HOOK, PREFS, PANE_HOST_SYMBOLS
+from Tools.packaging import (EXPORTS_LINK, SCRIPTS, VARIANTS, check_exports, control_fields,
+                             stage_variant)
 
 
 ROOT = Path(__file__).resolve().parent
@@ -59,8 +61,9 @@ def build_loader(dylib):
 
 def build(dylib):
     compile_signed(dylib, ["-dynamiclib", *SOURCES, "-framework", "Foundation", "-lobjc",
-                           "-install_name", INSTALL_NAME])
+                           "-install_name", INSTALL_NAME, *EXPORTS_LINK])
     verify(dylib)
+    check_exports(dylib)
 
 
 def verify(dylib):
@@ -91,13 +94,8 @@ def verify(dylib):
     print(f"  exported: {', '.join(sorted(EXPORTS))}")
 
 
-def package(output_dir=None):
-    control = ROOT / "control"
-    fields = {}
-    for line in control.read_text().splitlines():
-        name, marker, value = line.partition(":")
-        if marker and name in ("Package", "Version", "Architecture"):
-            fields[name] = value.strip()
+def package(output_dir=None, variant="coexist"):
+    fields = control_fields(variant)
     deb_name = "{Package}_{Version}_{Architecture}.deb".format(**fields)
     packages = output_dir or ROOT / "packages"
     packages.mkdir(exist_ok=True, parents=True)
@@ -109,7 +107,7 @@ def package(output_dir=None):
         dylib = framework / "Helix"
         build(dylib)
 
-        shutil.copyfile(ROOT / "layout" / FRAMEWORK / "Info.plist", framework / "Info.plist")
+        shutil.copyfile(ROOT / "Layout" / FRAMEWORK / "Info.plist", framework / "Info.plist")
 
         loader = stage / "var/jb" / LOADER_PATH
         loader.parent.mkdir(parents=True, exist_ok=True)
@@ -130,18 +128,15 @@ def package(output_dir=None):
                               "-framework", "UIKit", "-framework", "Foundation",
                               *PANE_HOST_SYMBOLS])
 
-        (stage / "DEBIAN").mkdir()
-        shutil.copyfile(control, stage / "DEBIAN/control")
-        postinst = ROOT / "layout" / "DEBIAN" / "postinst"
-        if postinst.exists():
-            shutil.copyfile(postinst, stage / "DEBIAN/postinst")
-            (stage / "DEBIAN/postinst").chmod(0o755)
+        stage_variant(stage, variant, dylib)
         for directory, _, files in os.walk(stage):
             os.chmod(directory, 0o755)
             for name in files:
                 path = Path(directory) / name
+                if path.is_symlink():  # chmod would follow it to the build host's file
+                    continue
                 if path.parent.name == "DEBIAN":
-                    path.chmod(0o755 if path.name == "postinst" else 0o644)
+                    path.chmod(0o755 if path.name in SCRIPTS else 0o644)
                     continue
                 path.chmod(0o755 if path in (dylib, loader, pane, *tools) else 0o644)
         deb = work / deb_name
@@ -158,4 +153,7 @@ def package(output_dir=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--output-dir", type=Path, help="write a single package in this directory")
-    package(parser.parse_args().output_dir)
+    parser.add_argument("--variant", choices=VARIANTS, default="coexist",
+                        help="coexist with ElleKit (default) or replace it (gated, see Tools/packaging.py)")
+    args = parser.parse_args()
+    package(args.output_dir, args.variant)
