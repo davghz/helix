@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
+#include <mach-o/getsect.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -233,6 +234,37 @@ static void evidenceLost(HXLoaderPlan *p, const char *phase) {
 }
 
 // Returns -1 only when a safe-mode gate closed; a skipped candidate returns 0.
+// dyld ignores __interpose in images loaded by dlopen. If the tweak just loaded
+// carries a non-empty __DATA(_CONST),__interpose section, hand its header to the
+// Helix framework, which rebinds those pairs across all images. Tweaks without
+// interposes never cause Helix.framework to be loaded from here.
+#define HX_FRAMEWORK_PATH "/var/jb/Library/Frameworks/Helix.framework/Helix"
+// Only images that appeared during this dlopen are examined (indices from
+// `before`), so path spelling (/var/jb vs its resolved preboot path) is moot.
+static void hxApplyInterposeOne(HXLoaderPlan *p, const char *stem, const struct mach_header_64 *mh);
+static void hxApplyInterpose(HXLoaderPlan *p, const char *stem, uint32_t before) {
+    uint32_t count = _dyld_image_count();
+    for (uint32_t j = before; j < count; j++)
+        hxApplyInterposeOne(p, stem, (const struct mach_header_64 *)_dyld_get_image_header(j));
+}
+
+static void hxApplyInterposeOne(HXLoaderPlan *p, const char *stem, const struct mach_header_64 *mh) {
+    if (!mh) return;
+    unsigned long size = 0;
+    if (!getsectiondata(mh, "__DATA", "__interpose", &size) || !size) {
+        size = 0;
+        if (!getsectiondata(mh, "__DATA_CONST", "__interpose", &size) || !size) return;
+    }
+    int (*apply)(const struct mach_header_64 *) =
+        (int (*)(const struct mach_header_64 *))dlsym(RTLD_DEFAULT, "hx_apply_interpose");
+    if (!apply) {
+        void *helix = dlopen(HX_FRAMEWORK_PATH, RTLD_NOW | RTLD_GLOBAL);
+        if (helix) apply = (int (*)(const struct mach_header_64 *))dlsym(helix, "hx_apply_interpose");
+    }
+    int rc = apply ? apply(mh) : -1;
+    hxLogWrite(NULL, &p->identity, "stem=%s interpose_bytes=%lu applied=%d", stem, size, rc);
+}
+
 static int loadOne(HXLoaderPlan *p, size_t i, HXGenome *snapshot) {
     const HXCandidate *c = &p->files.items[i];
     const unsigned char *uuid = p->images[i].uuid;
@@ -258,6 +290,7 @@ static int loadOne(HXLoaderPlan *p, size_t i, HXGenome *snapshot) {
     // No process lock or store lock is held across third-party code.
     hxSafeLoading(c->stem);
     dlerror();
+    uint32_t imagesBefore = _dyld_image_count();
     void *handle = dlopen(c->partner, RTLD_NOW | RTLD_LOCAL);
     hxSafeLoading(NULL);
     char detail[HX_JOURNAL_DETAIL_MAX + 1];
@@ -274,6 +307,7 @@ static int loadOne(HXLoaderPlan *p, size_t i, HXGenome *snapshot) {
     if (handle) {
         p->handles[i] = handle;
         ++p->report.loaded;
+        hxApplyInterpose(p, c->stem, imagesBefore);
     } else {
         ++p->report.failed;
     }
