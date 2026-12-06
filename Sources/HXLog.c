@@ -161,6 +161,17 @@ int hxLogWrite(const char *logPath, const HXLogIdentity *id, const char *fmt, ..
         snprintf(fallback, sizeof fallback, "%s/loader-mobile.log", HX_LOG_DIR);
         if (!appendLine(fallback, line, (size_t)length)) sinks = HX_LOG_FILE;
     }
+    // A sandboxed app (App Store / containerized) may be denied both Helix log
+    // paths. Its own container's tmp directory is always writable, so the
+    // loader's decisions for that app stay inspectable (root reads it there).
+    if (!sinks && logPath == NULL) {
+        const char *home = getenv("HOME");
+        if (home && strstr(home, "/Containers/Data/")) {
+            char containerLog[1024];
+            snprintf(containerLog, sizeof containerLog, "%s/tmp/helix-loader.log", home);
+            if (!appendLine(containerLog, line, (size_t)length)) sinks = HX_LOG_FILE;
+        }
+    }
     if (fileError || hxLogIsGUI(id)) {
         line[length - 1] = 0;
         if (fileError)
