@@ -54,5 +54,15 @@ __attribute__((constructor)) static void probe(void) {
         snprintf(b2, sizeof b2, "pid=%d +10s interposed getpid hits from other images=%d verdict_interpose=%s\n",
                  getpid(), pidHits, pidHits > 0 ? "OK" : "NONE");
         logline(b2);
+        for (uint32_t j = 0; j < _dyld_image_count(); j++) {
+            const char *n = _dyld_get_image_name(j);
+            if (n && (strcasestr(n, "ellekit") || strcasestr(n, "helix") || strcasestr(n, "substrate") ||
+                      strcasestr(n, "libhooker") || strcasestr(n, "TweakLoader") || strcasestr(n, "rootlesshooks"))) {
+                char b3[400]; snprintf(b3, sizeof b3, "pid=%d image[%u]=%s\n", getpid(), j, n); logline(b3);
+            }
+        }
+        Dl_info info;
+        void *ms = dlsym(RTLD_DEFAULT, "MSHookMessageEx");
+        if (ms && dladdr(ms, &info)) { char b4[400]; snprintf(b4, sizeof b4, "pid=%d MSHookMessageEx provider=%s\n", getpid(), info.dli_fname); logline(b4); }
     });
 }
