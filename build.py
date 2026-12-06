@@ -7,17 +7,22 @@ import shutil
 import struct
 import subprocess
 import tempfile
-from Tools.build_tools import compile_signed, build_tools, STORE, PREFS, PANE_HOST_SYMBOLS
+from Tools.build_tools import compile_signed, build_tools, STORE, HOOK, PREFS, PANE_HOST_SYMBOLS
 
 
 ROOT = Path(__file__).resolve().parent
 FRAMEWORK = Path("Library/Frameworks/Helix.framework")
 INSTALL_NAME = f"/var/jb/{FRAMEWORK}/Helix"
-SOURCES = ["Sources/HelixSubstrate.c", "Sources/HelixLibhooker.c", *STORE]
+SOURCES = ["Sources/HelixSubstrate.c", "Sources/HelixLibhooker.c", *HOOK, *STORE]
 DEVICE_SDK = Path("/var/jb/usr/share/SDKs/iPhoneOS.sdk")
-EXPORTS = {"_MSHookFunction", "_MSHookMessageEx", "_MSHookClassPair", "_MSGetImageByName",
-           "_MSCloseImage", "_MSFindSymbol", "_LHStrError", "_LHOpenImage", "_LHCloseImage",
-           "_LHFindSymbols"}
+EXPORTS = {"_MSHookFunction", "_MSHookMemory", "_MSHookMessageEx", "_MSHookClassPair",
+           "_MSGetImageByName", "_MSCloseImage", "_MSFindSymbol",
+           "_LHStrError", "_LHOpenImage", "_LHCloseImage", "_LHFindSymbols",
+           "_LHHookFunctions", "_LHPatchMemory", "_LHExecMemory",
+           "_HXHookFunction", "_HXHookSetThreadSafety", "_HXHookLastError",
+           "_HXHookMemoryRaw", "_HXHookMemoryRawFallback", "_HXRebindSymbols", "_hx_apply_interpose"}
+# The hooking engine's internals (hx_*) are hidden; only the listed ones may be exported.
+HIDDEN_PREFIX = "_hx_"
 
 # Both the package and the constructorless test host use the same runtime.
 LOADER_SOURCES = ["Sources/HelixLoader.c", "Sources/HXFilter.c", "Sources/HXValidate.c",
@@ -80,6 +85,9 @@ def verify(dylib):
     missing = EXPORTS.difference(output.splitlines())
     if missing:
         raise ValueError(f"missing exported symbols: {', '.join(sorted(missing))}")
+    leaked = [s for s in output.splitlines() if s.startswith(HIDDEN_PREFIX) and s not in EXPORTS]
+    if leaked:
+        raise ValueError(f"hook engine internals exported: {', '.join(leaked)}")
     print(f"  exported: {', '.join(sorted(EXPORTS))}")
 
 

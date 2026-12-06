@@ -9,7 +9,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from Tools.build_tools import compile_signed
+from Tools.build_tools import compile_signed, HOOK
 
 
 class ImageLookupTests(unittest.TestCase):
@@ -19,7 +19,7 @@ class ImageLookupTests(unittest.TestCase):
         cls.addClassCleanup(temp.cleanup)
         cls.work = Path(temp.name)
         framework = cls.work / "TestHelix.dylib"
-        compile_signed(framework, ["-dynamiclib", "Sources/HelixSubstrate.c", "-lobjc"])
+        compile_signed(framework, ["-dynamiclib", "Sources/HelixSubstrate.c", *HOOK, "-lobjc"])
         api = ctypes.CDLL(str(framework))
         cls.image = api.MSGetImageByName
         cls.image.argtypes = [ctypes.c_char_p]
@@ -74,7 +74,11 @@ class ImageLookupTests(unittest.TestCase):
         path, _ = self.images[0]
         header = self.image(os.fsencode(path))
         self.assertTrue(header)
-        for name in (b"privateValue", b"neverDefined", b"_malloc", b""):
+        # Private (hidden) symbols resolve through the image's own symtab.
+        for spelling in (b"privateValue", b"_privateValue"):
+            self.assertEqual(ctypes.c_int.from_address(self.symbol(header, spelling)).value, 7)
+        # Undefined imports (malloc) and absent names do not.
+        for name in (b"neverDefined", b"_malloc", b""):
             self.assertIsNone(self.symbol(header, name))
         self.assertIsNone(self.symbol(header + 1, b"sampleValue"))
         self.assertIsNone(self.symbol(None, b"neverDefined"))

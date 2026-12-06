@@ -11,6 +11,9 @@ CC = ["/var/jb/usr/bin/clang-16", "-isysroot", "/var/jb/usr/share/SDKs/iPhoneOS.
       "-fuse-ld=/var/jb/usr/bin/ld64", "-target", "arm64-apple-ios15.0",
       "-O2", "-Wall", "-ISources"]
 STORE = ["Sources/HelixCompat.c", "Sources/HelixGenome.c", "Sources/HelixStore.c"]
+# Inline hooking engine linked into Helix.framework (and the API test fixtures).
+HOOK = ["Sources/HXHookArm64.c", "Sources/HXHookPatch.c", "Sources/HXHook.c",
+        "Sources/HXHookSymbols.c", "Sources/HXHookRebind.c"]
 FLIGHT = STORE + ["Sources/HelixFlight.c"]
 PREFS = ["Sources/HelixPreferences.c", "-framework", "CoreFoundation"]
 # PreferenceLoader (or the fixture host) supplies the pane's superclass.

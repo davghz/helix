@@ -1,4 +1,4 @@
-// Public libhooker ABI subset. These routines operate in the calling process.
+// Public libhooker ABI. These routines operate in the calling process.
 #ifndef HELIX_LIBHOOKER_H
 #define HELIX_LIBHOOKER_H
 
@@ -18,13 +18,45 @@ enum LIBHOOKER_ERR {
     LIBHOOKER_ERR_NO_SYMBOL = 5
 };
 
+enum LHOptions {
+    LHOptionsNone = 0,
+    LHOptionsSetJumpReg = 1
+};
+
+struct LHFunctionHookOptions {
+    enum LHOptions options;
+    int jmp_reg;  // x9..x17 accepted; register clobbered by a multi-word entry patch
+};
+
+struct LHFunctionHook {
+    void *function;
+    void *replacement;
+    void *oldptr;  // void ** in practice: receives the original, NULL on failure
+    struct LHFunctionHookOptions *options;
+};
+
+struct LHMemoryPatch {
+    void *destination;
+    const void *data;
+    size_t size;
+    void *options;
+};
+
 struct libhooker_image;
 const char *LHStrError(enum LIBHOOKER_ERR err);
 // The caller keeps its dylib loaded for the lifetime of this borrowed image.
 struct libhooker_image *LHOpenImage(const char *path);
 void LHCloseImage(struct libhooker_image *image);
-// Look up public exports in image. Each miss writes NULL; success requires every match.
+// Look up symbols (exported or private) in image. Each miss writes NULL; success requires every match.
 bool LHFindSymbols(struct libhooker_image *image, const char **names, void **results, size_t count);
+// Returns the number of hooks installed. Every entry is attempted; a failing
+// entry gets *oldptr = NULL and its reason is logged (HXHookLastError() holds
+// the last failure on this thread).
+int LHHookFunctions(const struct LHFunctionHook *hooks, int count);
+// Returns the number of patches written.
+int LHPatchMemory(const struct LHMemoryPatch *patches, int count);
+// Copies data into fresh executable memory; *page receives it.
+bool LHExecMemory(void **page, void *data, size_t size);
 
 #ifdef __cplusplus
 }

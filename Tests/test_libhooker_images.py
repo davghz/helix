@@ -9,7 +9,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from Tools.build_tools import compile_signed
+from Tools.build_tools import compile_signed, HOOK
 
 
 class LibhookerImageTests(unittest.TestCase):
@@ -23,7 +23,7 @@ class LibhookerImageTests(unittest.TestCase):
                            '__attribute__((visibility("hidden"))) int privateValue = 12;\n')
         cls.path = work / "LHImageFixture.dylib"
         compile_signed(cls.path, ["-Werror", "-dynamiclib", "Sources/HelixLibhooker.c",
-                                  "Sources/HelixSubstrate.c", fixture, "-lobjc"])
+                                  "Sources/HelixSubstrate.c", *HOOK, fixture, "-lobjc"])
         cls.lib = ctypes.CDLL(str(cls.path))
         cls.lib.LHOpenImage.argtypes = [ctypes.c_char_p]
         cls.lib.LHOpenImage.restype = ctypes.c_void_p
@@ -55,10 +55,13 @@ class LibhookerImageTests(unittest.TestCase):
         self.assertEqual(self.lookup(self.image, [b"_secondValue", b"_firstValue", b"_secondValue"]),
                          (True, [second, first, second]))
 
-    def test_missing_exports_preserve_other_matches(self):
+    def test_missing_symbols_preserve_other_matches(self):
         names = [b"_privateValue", b"_firstValue", b"_malloc", b"_missing"]
-        self.assertEqual(self.lookup(self.image, names),
-                         (False, [None, self.address("firstValue"), None, None]))
+        found, results = self.lookup(self.image, names)
+        self.assertFalse(found)
+        # Private (hidden) symbols resolve through the image's symtab.
+        self.assertEqual(ctypes.c_int.from_address(results[0]).value, 12)
+        self.assertEqual(results[1:], [self.address("firstValue"), None, None])
 
     def test_borrowed_image(self):
         alias = self.lib.LHOpenImage(os.fsencode(self.path.name))

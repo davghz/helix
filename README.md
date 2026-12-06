@@ -25,10 +25,10 @@ What is **not** claimed:
 - ElleKit is still installed and still supplies the
   `CydiaSubstrate.framework/CydiaSubstrate` symlink target. Helix owns the loader;
   it does not yet own that ABI path. Removing ElleKit is the final migration step.
-- In-process **C function** hooking (`MSHookFunction` inline trampolines) does not
-  work on a code-signed OS: `mprotect`/`vm_protect` cannot add write to a signed
-  `__TEXT` page, and that is kernel policy, not a signing mistake. Objective-C
-  swizzling (`MSHookMessageEx`) works in-process today. See "Capability" below.
+- In-process **C function** hooking works on Dopamine 15.6.1 (iPhone X), in the
+  executable and in the shared cache. `mprotect(RW)` on `__TEXT` fails with EACCES,
+  but `mach_vm_protect(R|W|VM_PROT_COPY)` succeeds, and the patched code runs. It has
+  not yet been tested inside a container-sandboxed app. See "Capability" below.
 - Crash attribution records an *attempt window*. It does not prove which
   instruction faulted. Attribution is deliberately conservative: anything it
   cannot corroborate is recorded as unknown.
@@ -80,7 +80,8 @@ permitted. Non-GUI clients still use the private per-launch directory format.
 | Tier | Mechanism | Status |
 | --- | --- | --- |
 | 1 | Objective-C runtime swizzling (`MSHookMessageEx`) | works in-process, no privilege |
-| 2 | C function hooking (`MSHookFunction` inline) | **blocked** on signed pages in-process; needs an out-of-process writer, not implemented |
+| 2 | C function hooking (`MSHookFunction`, `LHHookFunctions`, `MSHookMemory`, `LHPatchMemory`) | works in-process. A `VM_PROT_COPY` writer issues the raw `mach_vm_protect` trap from Helix's own page and suspends other threads while it writes. A full ARM64 prologue relocator handles B/BL/B.cond/CB/TB/ADR/ADRP and literal loads. `HXHookMemoryRaw` and `HXHookMemoryRawFallback` let an out-of-process writer take over. See `Tests/hook/` |
+| 2b | Symbol-pointer rebinding (`HXRebindSymbols`, `hx_apply_interpose`) | works. It applies `__interpose` tuples, which dyld ignores in dlopen()ed tweaks |
 
 `Helix.framework/Helix` is mapped into SpringBoard and exports
 `MSHookFunction`, `MSHookMessageEx`, `MSGetImageByName`, `MSFindSymbol` — the four
@@ -148,11 +149,17 @@ constructor returned.
 
 In the 0.5.1 candidate, `MSGetImageByName` accepts a loaded image path or a unique
 basename. `MSCloseImage` accepts a borrowed reference and leaves its lifetime with the
-caller. `MSFindSymbol` resolves public exports through dyld and accepts a null
-image for global exports. The framework also exports the libhooker calls
-`LHOpenImage`, `LHCloseImage`, `LHFindSymbols`, and `LHStrError`.
-`LHFindSymbols` writes every result and reports whether all names resolved.
-Private-symbol lookup remains unsupported. The loader
+caller. `MSFindSymbol` looks up a symbol in four steps:
+1. public exports, through dyld;
+2. the image's own `LC_SYMTAB`, which holds private and static symbols;
+3. for shared-cache images, the cache's local-symbol file (`.symbols`, checked by UUID);
+4. with a null image, the global exports and then every loaded image's symtab.
+
+The framework also exports the libhooker calls `LHOpenImage`, `LHCloseImage`,
+`LHFindSymbols`, `LHStrError`, `LHHookFunctions`, `LHPatchMemory` and
+`LHExecMemory`. `LHFindSymbols` writes every result and reports whether all names
+resolved. `LHHookFunctions` and `LHPatchMemory` return the number of entries
+applied. The loader
 also honors the ElleKit safe-mode marker and the two legacy safe-mode variables
 when they reach loader entry.
 

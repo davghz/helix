@@ -1,6 +1,11 @@
-// Public Substrate ABI. Function hooks require a qualified external writer.
+// Public Substrate ABI: image/symbol lookup, inline function hooks, memory
+// patches and Objective-C message hooks.
 #include "HelixSubstrate.h"
+#include "HXHook.h"
+#include "HXHookPatch.h"
+#include "HXHookSymbols.h"
 
+#include <crt_externs.h>
 #include <errno.h>
 #include <limits.h>
 #include <mach-o/dyld.h>
@@ -47,15 +52,12 @@ void MSCloseImage(void *image) {
     (void)image;
 }
 
-void *MSFindSymbol(void *image, const char *name) {
-    if (!name || !*name) return NULL;
-    const char *exportName = name[0] == '_' ? name + 1 : name;
-    if (!image) return dlsym(RTLD_DEFAULT, exportName);
+static void *exported_symbol(void *image, const char *exportName) {
     Dl_info owner;
     if (!dladdr(image, &owner) || owner.dli_fbase != image) return NULL;
-
     // Use dyld's relocated export and require that it belongs to this image.
-    int isMain = image == (void *)_dyld_get_image_header(0);
+    // (Image 0 is not always the executable: Dopamine inserts systemhook first.)
+    int isMain = image == (void *)_NSGetMachExecuteHeader();
     void *handle = isMain ? RTLD_MAIN_ONLY :
         dlopen(owner.dli_fname, RTLD_NOLOAD | RTLD_FIRST | RTLD_LAZY);
     if (!handle) return NULL;
@@ -67,14 +69,50 @@ void *MSFindSymbol(void *image, const char *name) {
     return address;
 }
 
-// The legacy void ABI has no status return. Leave the original unavailable
-// until a supported writer can perform the operation and supply it.
-void MSHookFunction(void *symbol, void *replace, void **result) {
-    (void)symbol;
-    (void)replace;
-    if (result) *result = NULL;
-    errno = ENOTSUP;
+// Exports first (dyld's answer), then the image's own symbol table, which
+// also holds private and static symbols, then - for shared-cache images - the
+// cache's local symbols (.symbols file). image == NULL: a global export, then
+// every loaded image's symtab (cache local symbols are not scanned then).
+void *MSFindSymbol(void *image, const char *name) {
+    if (!name || !*name) return NULL;
+    const char *exportName = name[0] == '_' ? name + 1 : name;
+    if (!image) {
+        void *global = dlsym(RTLD_DEFAULT, exportName);
+        if (global) return global;
+        uint32_t count = _dyld_image_count();
+        for (uint32_t i = 0; i < count; i++) {
+            void *found = hx_find_symbol_in_image(i, name, 0);
+            if (found) return found;
+        }
+        return NULL;
+    }
+    int index = hx_image_index(image);
+    if (index < 0) return NULL;
+    void *address = exported_symbol(image, exportName);
+    if (!address) address = hx_find_symbol_in_image((uint32_t)index, name, 1);
+    return address;
 }
+
+// Substrate's ABI has no status. On success *result is the callable original,
+// stored before the hook goes live. On failure the target is left untouched,
+// *result is set to NULL (when result is non-NULL), the reason is logged and
+// HXHookLastError() reports it.
+void MSHookFunction(void *symbol, void *replace, void **result) {
+    hx_hook_function(symbol, replace, 16, result);
+}
+
+void MSHookMemory(void *target, const void *data, size_t size) {
+    int err = (target && data) ? hx_patch_memory(target, data, size) : HX_ERR_ARG;
+    if (err) hx_hook_log("MSHookMemory(%p, %zu) failed: %s", target, size, hx_strerror(err));
+    hx_set_last_error(err);
+}
+
+int HXHookFunction(void *target, void *replacement, void **original) {
+    return hx_hook_function(target, replacement, 16, original);
+}
+
+void HXHookSetThreadSafety(int enabled) { hx_patch_set_thread_safety(enabled); }
+int HXHookLastError(void) { return hx_get_last_error(); }
 
 #pragma mark - objc method hooking
 

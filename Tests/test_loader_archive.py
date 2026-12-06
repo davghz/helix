@@ -76,8 +76,10 @@ def verify(deb, work):
                   (magic, cpu, kind) == (0xfeedfacf, 0x100000c, 6) and ids[1:] == [path])
     framework, loader = binaries[FRAMEWORK], binaries[LOADER]
     for binary, names in [
-        (framework, ("MSHookFunction", "MSHookMessageEx", "MSHookClassPair", "MSGetImageByName", "MSCloseImage",
-                     "MSFindSymbol", "LHStrError", "LHOpenImage", "LHCloseImage", "LHFindSymbols")),
+        (framework, ("MSHookFunction", "MSHookMemory", "MSHookMessageEx", "MSHookClassPair", "MSGetImageByName",
+                     "MSCloseImage", "MSFindSymbol", "LHStrError", "LHOpenImage", "LHCloseImage", "LHFindSymbols",
+                     "LHHookFunctions", "LHPatchMemory", "LHExecMemory", "HXHookFunction", "HXHookMemoryRaw",
+                     "HXRebindSymbols", "hx_apply_interpose")),
         (loader, ("HXLoaderRun", "HXLoaderRunDefaults", "HXLoaderVersion",
                   "HXLoaderPrepareV1", "HXLoaderCommitV1", "HXLoaderPlanFreeV1")),
     ]:
@@ -94,11 +96,17 @@ def verify(deb, work):
     policy = ("_hxGenomeShouldInject", "_hxGenomeEvolve")
     check("production loader excludes legacy eligibility and evolution symbols",
           not any(s.startswith(policy) for s in loader_symbols))
+    # The loader never patches code. The framework does, but only through its
+    # own raw mach_vm_protect trap: no libsystem protection wrappers, and the
+    # engine's internals stay unexported.
     framework_symbols = set(run(LLVM / "llvm-nm", "-aj", framework).splitlines())
-    patch_symbols = {"_hx_make_writable", "_hx_relocate", "_hx_emit_abs_jump",
-                     "_vm_protect", "_mach_vm_protect", "_mprotect", "_sys_icache_invalidate"}
-    check("loader and framework exclude inline patch helpers and page-protection calls",
-          not patch_symbols.intersection(loader_symbols | framework_symbols))
+    framework_exports = set(run(LLVM / "llvm-nm", "-gjU", framework).splitlines())
+    protect_calls = {"_vm_protect", "_mach_vm_protect", "_mprotect"}
+    check("loader excludes inline patch helpers and page-protection calls",
+          not (protect_calls | {"_hx_relocate", "_hx_patch_write", "_sys_icache_invalidate"}).intersection(loader_symbols))
+    check("framework patches through its own trap and hides engine internals",
+          not protect_calls.intersection(framework_symbols)
+          and not {"_hx_relocate", "_hx_patch_write", "_hx_hook_function", "_hx_plan_hook"}.intersection(framework_exports))
 
     with archive(deb, "--ctrl-tarfile", work) as tar:
         postinst = member_map(tar).get("/postinst")
