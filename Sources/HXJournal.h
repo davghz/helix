@@ -6,6 +6,11 @@
 #include <stdint.h>
 #include <sys/stat.h>
 
+// Launch directories retained per writer uid under v3/flights.
+#ifndef HX_FLIGHTS_PER_UID
+#define HX_FLIGHTS_PER_UID 64
+#endif
+
 typedef struct {
     const char *stem;
     const char *plistPath;

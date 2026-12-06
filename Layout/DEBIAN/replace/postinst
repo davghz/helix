@@ -1,0 +1,41 @@
+#!/var/jb/usr/bin/bash
+# Helix (replace): check that the substrate ABI paths resolve to Helix, then
+# activate the hx_attrib observer exactly as the coexist package does.
+# Idempotent; never restarts SpringBoard or userspace.
+LABEL=com.davghz.helix.attrib
+PLIST=/var/jb/Library/LaunchDaemons/$LABEL.plist
+FRAMEWORK=/var/jb/Library/Frameworks/Helix.framework/Helix
+
+activate() {
+    [ -f "$DPKG_ROOT$PLIST" ] || return 0
+    command -v launchctl >/dev/null 2>&1 || return 0
+    if launchctl print "system/$LABEL" >/dev/null 2>&1; then
+        launchctl bootout "system/$LABEL" >/dev/null 2>&1 || true
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+            launchctl print "system/$LABEL" >/dev/null 2>&1 || break
+            sleep 0.5
+        done
+    fi
+    if ! launchctl bootstrap system "$PLIST" >/dev/null 2>&1; then
+        launchctl load -w "$PLIST" >/dev/null 2>&1 ||
+            echo "Helix: $LABEL could not be loaded now; it starts at the next userspace reboot."
+    fi
+}
+
+check_abi() {
+    for path in /var/jb/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate \
+                /var/jb/usr/lib/libsubstrate.dylib /var/jb/usr/lib/libhooker.dylib \
+                /var/jb/usr/lib/libblackjack.dylib; do
+        if [ "$(readlink "$DPKG_ROOT$path")" != "$FRAMEWORK" ]; then
+            echo "Helix: warning: $path does not point at $FRAMEWORK"
+        fi
+    done
+}
+
+case "$1" in
+configure|abort-upgrade|abort-remove|abort-deconfigure)
+    check_abi
+    activate
+    ;;
+esac
+exit 0

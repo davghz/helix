@@ -1,8 +1,12 @@
 // Own one transaction and its dlopen references for this process.
 #include "HXLoad.h"
 #include "HelixStore.h"
+#include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <mach-o/dyld.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,8 +21,15 @@ HXGate hxLoadGateWith(char *(*env)(const char *), int (*probe)(const char *, str
     if (safe && strtol(safe, NULL, 10) == 1) return HX_GATE_SAFE;
     const char *const flags[] = {HX_SAFE_MODE_FLAG, HX_MANUAL_SAFE_FLAG, HX_AUTO_SAFE_FLAG};
     struct stat st;
-    for (size_t i = 0; i < sizeof flags / sizeof flags[0]; ++i)
-        if (probe(flags[i], &st) == 0 || errno != ENOENT) return HX_GATE_BASE + i;
+    for (size_t i = 0; i < sizeof flags / sizeof flags[0]; ++i) {
+        if (probe(flags[i], &st) == 0) return HX_GATE_BASE + i;
+        if (errno == ENOENT) continue;
+        // The automatic flag lives in mobile's Library, which a container
+        // sandbox denies. Denial there means "flag absent", not safe mode.
+        // The jailbreak-owned flags stay fail-closed on any other answer.
+        if (HX_GATE_BASE + i == HX_GATE_AUTO && (errno == EACCES || errno == EPERM)) continue;
+        return HX_GATE_BASE + i;
+    }
     // ElleKit checks for an observable marker in mobile's home. A sandbox
     // can deny this lookup even during a normal launch.
     if (probe(HX_ELLEKIT_SAFE_FLAG, &st) == 0) return HX_GATE_ELLEKIT;
@@ -51,6 +62,28 @@ void hxLoadResult(HXLoaderPlan *p, size_t i, int code, const char *reason) {
     strlcpy(r->detail, reason, sizeof r->detail);
 }
 
+const char *hxLoadNote(HXLoaderPlan *p, size_t i, const char *reason, int error) {
+    if (!error || !p->notes) return reason;
+    snprintf(p->notes[i], sizeof p->notes[i], "%s: %s", reason, strerror(error));
+    return p->notes[i];
+}
+
+int hxLoadReadPolicy(HXLoaderPlan *p, HXGenome *g) {
+    if (hxStoreReadSnapshot(HX_STATE_DIR, g) >= 0) return 0;
+    int error = errno;
+    if (error != EACCES && error != EPERM) return -1;
+    // A container sandbox denies mobile's Library. No readable policy is the
+    // same as no recorded quarantine, and there is no journal either.
+    hxGenomeInit(g);
+    uuid_clear(g->epoch);
+    if (!p->policyDenied) {
+        p->policyDenied = true;
+        hxLogWrite(NULL, &p->identity, "policy store inaccessible errno=%d error=%s; loading without quarantine policy",
+                   error, strerror(error));
+    }
+    return 0;
+}
+
 static bool sameEntry(const char *entry, const char *canonical, const struct stat *expected) {
     struct stat st;
     return !stat(canonical, &st) && hxSameFile(&st, expected) &&
@@ -61,25 +94,34 @@ static int checkFiles(HXLoaderPlan *p, size_t i) {
     const HXCandidate *c = &p->files.items[i];
     if (sameEntry(c->plistEntry, c->plist, &c->plistIdentity) &&
         sameEntry(c->partnerEntry, c->partner, &p->images[i].identity)) return 0;
-    hxLoadResult(p, i, HX_RES_STATE_ERROR, "package file changed");
-    hxLogWrite(NULL, &p->identity, "package file changed stem=%s partner=%s", c->stem, c->partner);
     errno = ESTALE;
     return -1;
 }
 
-static int checkAllFiles(HXLoaderPlan *p, uint32_t *blocked) {
-    for (size_t i = 0; i < p->files.count; ++i) {
-        if (p->decisions[i].accepted && checkFiles(p, i)) {
-            if (blocked) *blocked = (uint32_t)i;
-            return -1;
-        }
+// Withdraw an accepted candidate. Its result explains why; the others go on.
+static void withdraw(HXLoaderPlan *p, size_t i, int code, const char *reason) {
+    const HXCandidate *c = &p->files.items[i];
+    if (p->decisions[i].accepted) {
+        p->decisions[i].accepted = false;
+        --p->accepted;
     }
-    return 0;
+    p->decisions[i].reason = reason;
+    hxLoadResult(p, i, code, reason);
+    ++p->report.failed;
+    hxLogWrite(NULL, &p->identity, "stem=%s partner=%s skipped=%s", c->stem, c->partner, reason);
+}
+
+// A package file replaced between discovery and use (for example dpkg
+// upgrading one tweak while an app launches) skips that tweak only.
+static void refreshAccepted(HXLoaderPlan *p) {
+    for (size_t i = 0; i < p->files.count; ++i)
+        if (p->decisions[i].accepted && checkFiles(p, i))
+            withdraw(p, i, HX_RES_STATE_ERROR, "package file changed");
 }
 
 int hxLoadPublishIntent(HXLoaderPlan *p) {
     if (!p->report.matched) return 0;
-    if (checkAllFiles(p, NULL)) return -1;
+    refreshAccepted(p);
     // Evidence is best effort. Eligibility and package identity are still
     // rechecked independently before each load.
     p->journal = hxJournalPrepare(HX_STATE_DIR, &p->identity, p->decisions, p->files.count,
@@ -94,22 +136,31 @@ int hxLoadPublishIntent(HXLoaderPlan *p) {
     return 0;
 }
 
-static int checkPolicy(HXLoaderPlan *p, size_t i, HXGenome *snapshot) {
-    if (hxStoreReadSnapshot(HX_STATE_DIR, snapshot) < 0) return -1;
-    if (uuid_compare(snapshot->epoch, p->epoch)) { errno = ESTALE; return -1; }
-    HXGene *pair = hxGenomeFindPair(snapshot, p->image, p->files.items[i].stem);
-    if (pair && pair->quarantined) { errno = ECANCELED; return -1; }
-    return 0;
-}
-
-static int mayLoad(HXLoaderPlan *p, size_t i, HXGenome *snapshot) {
+// 0 = may load, 1 = skip with *reason, -1 = stop the transaction (safe mode).
+// A newer policy epoch (hx_state reset) is simply the current policy.
+static int mayLoad(HXLoaderPlan *p, size_t i, HXGenome *snapshot, int *code, const char **reason) {
     if (hxLoadGate() != HX_GATE_OPEN) {
         p->report.safe_mode = 1;
         errno = ECANCELED;
         return -1;
     }
-    if (checkPolicy(p, i, snapshot)) return -1;
-    return checkFiles(p, i);
+    if (hxLoadReadPolicy(p, snapshot)) {
+        *code = HX_RES_STATE_ERROR;
+        *reason = hxLoadNote(p, i, "cannot read quarantine policy", errno);
+        return 1;
+    }
+    HXGene *pair = hxGenomeFindPair(snapshot, p->image, p->files.items[i].stem);
+    if (pair && pair->quarantined) {
+        *code = HX_RES_QUARANTINED;
+        *reason = "pair quarantine";
+        return 1;
+    }
+    if (checkFiles(p, i)) {
+        *code = HX_RES_STATE_ERROR;
+        *reason = "package file changed";
+        return 1;
+    }
+    return 0;
 }
 
 static bool signatureReason(const char *reason) {
@@ -181,21 +232,39 @@ static void evidenceLost(HXLoaderPlan *p, const char *phase) {
                phase, error, strerror(error));
 }
 
+// Returns -1 only when a safe-mode gate closed; a skipped candidate returns 0.
 static int loadOne(HXLoaderPlan *p, size_t i, HXGenome *snapshot) {
     const HXCandidate *c = &p->files.items[i];
     const unsigned char *uuid = p->images[i].uuid;
-    if (mayLoad(p, i, snapshot)) return -1;
+    int code = HX_RES_UNKNOWN;
+    const char *reason = NULL;
+    int verdict = mayLoad(p, i, snapshot, &code, &reason);
+    if (verdict < 0) return -1;
+    if (verdict) {
+        withdraw(p, i, code, reason);
+        return 0;
+    }
     if (hxJournalRecord(p->journal, HX_JOURNAL_BEGIN, (uint32_t)i, uuid, 0))
         evidenceLost(p, "BEGIN");
-    if (mayLoad(p, i, snapshot)) return -1;
+    verdict = mayLoad(p, i, snapshot, &code, &reason);
+    if (verdict < 0) return -1;
+    if (verdict) {
+        // Close the BEGIN window so the evidence never reads as a death.
+        if (hxJournalFailed(p->journal, (uint32_t)i, uuid, code, reason))
+            evidenceLost(p, "FAILED");
+        withdraw(p, i, code, reason);
+        return 0;
+    }
     // No process lock or store lock is held across third-party code.
+    hxSafeLoading(c->stem);
     dlerror();
     void *handle = dlopen(c->partner, RTLD_NOW | RTLD_LOCAL);
+    hxSafeLoading(NULL);
     char detail[HX_JOURNAL_DETAIL_MAX + 1];
     const char *message = handle ? "loaded" : dlerror();
     char signature[NAME_MAX + 80];
     bool badSignature = !handle && message && hxLoadSignatureDiagnostic(message, signature, sizeof signature);
-    int code = handle ? HX_RES_LOADED : HX_RES_DLOPEN_FAIL;
+    code = handle ? HX_RES_LOADED : HX_RES_DLOPEN_FAIL;
     if (badSignature) code = HX_RES_CODE_SIGNATURE;
     strlcpy(detail, message ? message : "dlopen failed", sizeof detail);
     int rc = handle ? hxJournalRecord(p->journal, HX_JOURNAL_RETURNED, (uint32_t)i, uuid, 0)
@@ -231,8 +300,11 @@ int HXLoaderCommitV1(HXLoaderPlan *p, HXLoaderReport *out) {
         errno = ECANCELED;
         return -1;
     }
-    if (checkAllFiles(p, &blocked)) goto done;
+    refreshAccepted(p);
+    bool springBoard = false;
     if (p->accepted && !(snapshot = malloc(sizeof *snapshot))) goto done;
+    springBoard = p->accepted && hxSafeIsSpringBoard(p->image);
+    if (springBoard) hxSafeArm();
     for (size_t i = 0; i < p->files.count; ++i) {
         if (p->decisions[i].accepted && loadOne(p, i, snapshot)) {
             blocked = (uint32_t)i;
@@ -241,6 +313,7 @@ int HXLoaderCommitV1(HXLoaderPlan *p, HXLoaderReport *out) {
     }
     rc = (int)p->report.loaded;
 done:
+    if (springBoard) hxSafeSettle(HX_SAFE_SETTLE_SECONDS);
     if (rc < 0) {
         int error = errno;
         if (blocked != UINT32_MAX) {
@@ -268,6 +341,148 @@ void HXLoaderPlanFreeV1(HXLoaderPlan *p) {
     free(p->handles);
     free(p->images);
     free(p->decisions);
+    free(p->notes);
     hxDiscoverFree(&p->files);
     free(p);
+}
+
+// ---------------------------------------------------------------------------
+// SpringBoard safe mode (ElleKit MobileSafety parity, without its UI).
+//
+// While SpringBoard loads its tweaks, and for a settle period afterwards, a
+// crash signal writes the automatic flag (HX_AUTO_SAFE_FLAG, falling back to
+// ElleKit's /var/mobile/.eksafemode) and is then re-raised under the previous
+// disposition. The next SpringBoard launch is gated closed. In that safe-mode
+// SpringBoard, SIGTERM/SIGINT (a user respring, ldrestart, logout) removes both
+// flags so the following launch loads tweaks again. `hx_state safe-mode off`
+// is the explicit alternative. Everything in the handlers is async-signal-safe.
+
+static const int crashSignals[] = {SIGQUIT, SIGILL, SIGTRAP, SIGABRT, SIGEMT, SIGFPE,
+                                   SIGBUS, SIGSEGV, SIGSYS};
+enum { crashSignalCount = sizeof crashSignals / sizeof crashSignals[0] };
+static struct sigaction previousCrash[crashSignalCount];
+static atomic_bool crashArmed;
+static const char *volatile loadingStem;
+
+bool hxSafeIsSpringBoard(const char *image) {
+    return image && !strcmp(image, "SpringBoard");
+}
+
+static size_t append(char *buf, size_t used, size_t cap, const char *text) {
+    while (text && *text && used + 1 < cap) buf[used++] = *text++;
+    return used;
+}
+
+static size_t appendNumber(char *buf, size_t used, size_t cap, int value) {
+    char digits[12];
+    size_t n = 0;
+    unsigned v = value < 0 ? 0u : (unsigned)value;
+    do { digits[n++] = (char)('0' + v % 10); v /= 10; } while (v && n < sizeof digits);
+    while (n && used + 1 < cap) buf[used++] = digits[--n];
+    return used;
+}
+
+static bool writeFlag(const char *path, const char *text, size_t length) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (fd < 0) return false;
+    while (length) {
+        ssize_t n = write(fd, text, length);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        text += n;
+        length -= (size_t)n;
+    }
+    close(fd);
+    return true;
+}
+
+static void crashHandler(int sig) {
+    int saved = errno;
+    char text[400];
+    size_t used = append(text, 0, sizeof text, "Helix safe mode: SpringBoard received signal ");
+    used = appendNumber(text, used, sizeof text, sig);
+    const char *stem = loadingStem;
+    if (stem) {
+        used = append(text, used, sizeof text, " while loading ");
+        used = append(text, used, sizeof text, stem);
+    } else {
+        used = append(text, used, sizeof text, " shortly after loading tweaks");
+    }
+    used = append(text, used, sizeof text, "\n");
+    if (!writeFlag(HX_AUTO_SAFE_FLAG, text, used))
+        writeFlag(HX_ELLEKIT_SAFE_FLAG, text, used);
+    for (size_t i = 0; i < crashSignalCount; ++i) {
+        if (crashSignals[i] == sig) sigaction(sig, &previousCrash[i], NULL);
+    }
+    errno = saved;
+    // The signal stays blocked until return, so this re-raise is delivered
+    // under the restored disposition; a hardware fault simply re-faults.
+    raise(sig);
+}
+
+void hxSafeArm(void) {
+    bool expected = false;
+    if (!atomic_compare_exchange_strong(&crashArmed, &expected, true)) return;
+    struct sigaction action = {0};
+    action.sa_handler = crashHandler;
+    sigemptyset(&action.sa_mask);
+    action.sa_flags = SA_ONSTACK;
+    for (size_t i = 0; i < crashSignalCount; ++i)
+        sigaction(crashSignals[i], &action, &previousCrash[i]);
+}
+
+void hxSafeLoading(const char *stem) {
+    loadingStem = stem;
+}
+
+static void disarm(void *context) {
+    (void)context;
+    if (!atomic_load(&crashArmed)) return;
+    for (size_t i = 0; i < crashSignalCount; ++i) {
+        struct sigaction current;
+        // Leave a handler that a tweak installed on top of ours in place.
+        if (!sigaction(crashSignals[i], NULL, &current) && current.sa_handler == crashHandler)
+            sigaction(crashSignals[i], &previousCrash[i], NULL);
+    }
+}
+
+void hxSafeSettle(unsigned seconds) {
+    if (!atomic_load(&crashArmed)) return;
+    dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, (int64_t)seconds * NSEC_PER_SEC),
+                     dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), NULL, disarm);
+}
+
+static void exitSafeMode(int sig) {
+    int saved = errno;
+    unlink(HX_AUTO_SAFE_FLAG);
+    unlink(HX_ELLEKIT_SAFE_FLAG);
+    signal(sig, SIG_DFL);
+    errno = saved;
+    raise(sig);
+}
+
+void hxSafeResident(HXGate gate) {
+    if (gate != HX_GATE_AUTO && gate != HX_GATE_ELLEKIT) return;
+    char path[PATH_MAX];
+    uint32_t size = sizeof path;
+    if (_NSGetExecutablePath(path, &size)) return;
+    const char *slash = strrchr(path, '/');
+    if (!hxSafeIsSpringBoard(slash ? slash + 1 : path)) return;
+    char reason[256] = "unreadable";
+    int fd = open(gate == HX_GATE_AUTO ? HX_AUTO_SAFE_FLAG : HX_ELLEKIT_SAFE_FLAG,
+                  O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    if (fd >= 0) {
+        ssize_t n = read(fd, reason, sizeof reason - 1);
+        reason[n > 0 ? n : 0] = 0;
+        if (n <= 0) strlcpy(reason, "no reason recorded", sizeof reason);
+        close(fd);
+    }
+    HXLogIdentity identity = {"SpringBoard", NULL, path, NULL};
+    hxLogWrite(NULL, &identity, "safe mode active gate=%s reason=%s; respring or `hx_state safe-mode off` exits",
+               gate == HX_GATE_AUTO ? "auto" : "ellekit", reason);
+    struct sigaction action = {0};
+    action.sa_handler = exitSafeMode;
+    sigemptyset(&action.sa_mask);
+    sigaction(SIGTERM, &action, NULL);
+    sigaction(SIGINT, &action, NULL);
 }

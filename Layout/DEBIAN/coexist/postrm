@@ -1,0 +1,27 @@
+#!/var/jb/usr/bin/bash
+# Helix (coexist): on removal give the system tweak loader path back to
+# ElleKit. dpkg has already deleted Helix's TweakLoader.dylib at this point.
+# Honours DPKG_ROOT like dpkg does.
+PKG=com.davghz.helix
+LOADER=/var/jb/usr/lib/TweakLoader.dylib
+DIVERTED=$LOADER.ellekit
+INJECTOR=/var/jb/usr/lib/ellekit/libinjector.dylib
+
+case "$1" in
+remove|abort-install|disappear)
+    if [ "$(dpkg-divert --listpackage "$LOADER")" = "$PKG" ]; then
+        if [ -e "$DPKG_ROOT$LOADER" ] || [ -L "$DPKG_ROOT$LOADER" ]; then
+            dpkg-divert --package "$PKG" --remove --no-rename --divert "$DIVERTED" "$LOADER" || true
+        else
+            dpkg-divert --package "$PKG" --remove --rename --divert "$DIVERTED" "$LOADER" || true
+        fi
+    fi
+    # Helix 0.5.1 took the path with Replaces, so ElleKit's file list may no
+    # longer contain it. Recreate ElleKit's own link rather than leave the
+    # device without a loader; reinstalling ElleKit adopts the path again.
+    if [ ! -e "$DPKG_ROOT$LOADER" ] && [ ! -L "$DPKG_ROOT$LOADER" ] && [ -e "$DPKG_ROOT$INJECTOR" ]; then
+        ln -s "$INJECTOR" "$DPKG_ROOT$LOADER" || true
+    fi
+    ;;
+esac
+exit 0
