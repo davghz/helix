@@ -1,0 +1,12 @@
+# generated corpora and built sanitizer binaries
+corpus/
+fcorpus/
+expect.json
+*.dSYM/
+*.o
+seed.dylib
+validate_driver
+fuzz_validate
+filter_driver
+fuzz_filter
+discover_driver
