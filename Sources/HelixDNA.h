@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <uuid/uuid.h>
 
-#define HELIX_VERSION "0.5.0"
+#define HELIX_VERSION "1.0.0"
 #define HX_MAX_GENES 512
 #define HX_FORMAT 2
 #define HX_DEFAULT_THRESHOLD 3

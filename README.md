@@ -1,18 +1,27 @@
 # Helix
 
-A tweak injection layer for rootless iOS (Dopamine / palera1n), built to replace
-ElleKit. It provides a CydiaSubstrate-compatible ABI and owns the system tweak
-loader slot that Dopamine's dyld hook inserts into every process.
+Helix is the tweak-injection layer for a rootless iOS jailbreak (Dopamine /
+palera1n) — the piece that loads every tweak into every app and provides the
+hooking primitives those tweaks call. It is a drop-in replacement for ElleKit:
+it owns the system tweak-loader slot that Dopamine's dyld hook inserts into each
+process, and it supplies the full CydiaSubstrate / libhooker ABI
+(`MSHookFunction`, `MSHookMessageEx`, `LHHookFunctions`, symbol lookup, in-process
+`__TEXT` patching, …) that both tweaks and Dopamine's own `rootlesshooks` import.
+One package provides the loader, the hooking engine, the substrate ABI symlinks,
+a crash-quarantine/safe-mode supervisor, and a Preferences pane.
 
 Developed on-device: iPhone10,6 (iPhone X), iOS 15.6.1, Dopamine 3.0.13,
 bootstrap at `/var/jb`.
 
-## Status — 0.5.0, running on hardware
+## Status — 1.0.0, running on hardware
 
 Verified on the device, with evidence:
 
-- SpringBoard loads its tweaks through **Helix's own**
-  `/var/jb/usr/lib/TweakLoader.dylib`, not ElleKit's injector.
+- Helix **fully replaces ElleKit**. The `replace` package owns the tweak loader
+  (`/var/jb/usr/lib/TweakLoader.dylib`) and the `CydiaSubstrate`, `libsubstrate`,
+  `libhooker` and `libblackjack` ABI paths — all symlinked to
+  `Helix.framework/Helix` — and ElleKit is removed. SpringBoard and every app
+  load their tweaks through Helix's own loader.
 - Every GUI launch is journaled. A real launch record read back with
   `Tools/read_gui_flights.py` shows `SpringBoard pid=22307` with per-tweak
   `PREPARED -> BEGIN -> RETURNED` transitions.
@@ -22,9 +31,6 @@ Verified on the device, with evidence:
 
 What is **not** claimed:
 
-- ElleKit is still installed and still supplies the
-  `CydiaSubstrate.framework/CydiaSubstrate` symlink target. Helix owns the loader;
-  it does not yet own that ABI path. Removing ElleKit is the final migration step.
 - In-process **C function** hooking works on Dopamine 15.6.1 (iPhone X), in the
   executable and in the shared cache. `mprotect(RW)` on `__TEXT` fails with EACCES,
   but `mach_vm_protect(R|W|VM_PROT_COPY)` succeeds, and the patched code runs. It has
@@ -106,17 +112,17 @@ Two package variants are built from `Layout/DEBIAN/<variant>/`:
 ```sh
 /var/jb/usr/bin/python3 build.py                     # coexist (default)
 /var/jb/usr/bin/python3 build.py --variant replace   # gated, see below
-sudo dpkg -i packages/com.davghz.helix_0.5.2_iphoneos-arm64.deb
+sudo dpkg -i packages/com.davghz.helix_1.0.0+replace_iphoneos-arm64.deb
 ```
 
-- **coexist** (`0.5.2`): `Depends: ellekit`. Helix owns only
+- **coexist** (`1.0.0`): `Depends: ellekit`. Helix owns only
   `/var/jb/usr/lib/TweakLoader.dylib`, taken with `dpkg-divert` in preinst (ElleKit's
   copy goes to `TweakLoader.dylib.ellekit`), not with `Replaces`. ElleKit upgrades no
   longer collide with Helix, and removing Helix restores ElleKit's loader (postrm also
   recreates ElleKit's link when 0.5.1's `Replaces` already took the path from ElleKit's
   file list). ElleKit keeps providing CydiaSubstrate, libsubstrate, libhooker and
   libblackjack.
-- **replace** (`0.5.2+replace`): `Provides: mobilesubstrate (= 99),
+- **replace** (`1.0.0+replace`): `Provides: mobilesubstrate (= 99),
   org.coolstar.libhooker (= 1.6.9)`, `Conflicts`/`Replaces: ellekit`. It ships
   `CydiaSubstrate.framework/CydiaSubstrate`, `libsubstrate.dylib`, `libhooker.dylib`
   and `libblackjack.dylib` as links to `Helix.framework/Helix`, `TweakInject.dylib`
