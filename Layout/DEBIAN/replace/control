@@ -1,6 +1,6 @@
 Package: com.davghz.helix
 Name: Helix
-Version: 1.0.0+replace
+Version: 1.1.0+replace
 Architecture: iphoneos-arm64
 Description: Tweak injection layer for rootless iOS. Replaces ElleKit: owns the system tweak loader and the CydiaSubstrate, libsubstrate, libhooker, libblackjack and TweakInject ABI paths.
 Maintainer: davghz
