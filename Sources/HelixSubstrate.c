@@ -116,30 +116,86 @@ int HXHookLastError(void) { return hx_get_last_error(); }
 
 #pragma mark - objc method hooking
 
+// Core message hook shared by MSHookMessageEx, MSHookMessage and LBHookMessage.
+// Replaces an existing instance method with imp, else an existing class method
+// (on the metaclass). On success *result (if non-NULL) receives the previous
+// IMP and 0 is returned. If sel is implemented by neither, returns
+// LIBHOOKER_ERR_SELECTOR_NOT_FOUND (1), sets *result to NULL and adds nothing -
+// the caller decides whether to install a placeholder.
+int hx_hook_message(Class cls, SEL sel, IMP imp, IMP *result) {
+    Method m = class_getInstanceMethod(cls, sel);
+    if (m) {
+        if (result) *result = method_getImplementation(m);
+        class_replaceMethod(cls, sel, imp, method_getTypeEncoding(m));
+        return 0;
+    }
+    Method cm = class_getClassMethod(cls, sel);
+    if (cm) {
+        if (result) *result = method_getImplementation(cm);
+        class_replaceMethod(object_getClass((id)cls), sel, imp, method_getTypeEncoding(cm));
+        return 0;
+    }
+    if (result) *result = NULL;
+    return 1;  // LIBHOOKER_ERR_SELECTOR_NOT_FOUND
+}
+
 void MSHookMessageEx(Class cls, SEL sel, IMP imp, IMP *result) {
     if (!cls || !sel || !imp) {
         if (result) *result = NULL;
         return;
     }
-    Method m = class_getInstanceMethod(cls, sel);
-    if (m) {
-        IMP old = method_getImplementation(m);
-        if (result) *result = old;
-        class_replaceMethod(cls, sel, imp, method_getTypeEncoding(m));
-        return;
+    if (hx_hook_message(cls, sel, imp, result) != 0) {
+        // not implemented yet: install it so the hook still takes effect if the
+        // method appears later, and report NULL as the original
+        if (result) *result = NULL;
+        class_addMethod(cls, sel, imp, "v@:");
     }
-    // class method
-    Method cm = class_getClassMethod(cls, sel);
-    if (cm) {
-        IMP old = method_getImplementation(cm);
-        if (result) *result = old;
-        class_replaceMethod(object_getClass((id)cls), sel, imp, method_getTypeEncoding(cm));
-        return;
+}
+
+// Legacy pre-Ex Substrate form: returns the original IMP (NULL on failure or on
+// a freshly installed method). When prefix is non-NULL and an existing method
+// was replaced, the original is also published as <prefix><selector> on the
+// owning class, so an old-style tweak can call through to it (saurik's
+// MSHookMessage contract).
+IMP MSHookMessage(Class cls, SEL sel, IMP imp, const char *prefix) {
+    if (!cls || !sel || !imp) return NULL;
+    // Resolve which class owns the selector and capture its type encoding
+    // before the replacement, so the renamed trampoline carries it.
+    Class home = NULL;
+    const char *types = NULL;
+    Method im = class_getInstanceMethod(cls, sel);
+    if (im) {
+        home = cls;
+        types = method_getTypeEncoding(im);
+    } else {
+        Method cm = class_getClassMethod(cls, sel);
+        if (cm) {
+            home = object_getClass((id)cls);
+            types = method_getTypeEncoding(cm);
+        }
     }
-    // not implemented yet: install it so the hook still takes effect if the
-    // method appears later, and report NULL as the original
-    if (result) *result = NULL;
-    class_addMethod(cls, sel, imp, "v@:");
+    IMP old = NULL;
+    if (hx_hook_message(cls, sel, imp, &old) != 0) {
+        // mirror MSHookMessageEx: install so a later appearance still hooks
+        class_addMethod(cls, sel, imp, "v@:");
+        hx_set_last_error(HX_OK);
+        return NULL;
+    }
+    if (prefix && old && home) {
+        size_t plen = strlen(prefix);
+        const char *name = sel_getName(sel);
+        size_t n = plen + strlen(name) + 1;
+        char *buf = malloc(n);
+        if (buf) {
+            memcpy(buf, prefix, plen);
+            memcpy(buf + plen, name, strlen(name) + 1);
+            SEL renamed = sel_registerName(buf);
+            free(buf);
+            class_addMethod(home, renamed, old, types ? types : "v@:");
+        }
+    }
+    hx_set_last_error(HX_OK);
+    return old;
 }
 
 void MSHookClassPair(Class target, Class hook, Class base) {

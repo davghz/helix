@@ -4,6 +4,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <objc/runtime.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -57,6 +58,10 @@ int LHHookFunctions(const struct LHFunctionHook *hooks, int count);
 int LHPatchMemory(const struct LHMemoryPatch *patches, int count);
 // Copies data into fresh executable memory; *page receives it.
 bool LHExecMemory(void **page, void *data, size_t size);
+// libblackjack ObjC message hook. Replaces an existing instance (else class)
+// method; *oldptr receives the original (NULL on failure). Returns LIBHOOKER_OK,
+// or LIBHOOKER_ERR_SELECTOR_NOT_FOUND when the selector is not implemented.
+enum LIBHOOKER_ERR LBHookMessage(Class cls, SEL sel, IMP replacement, IMP *oldptr);
 
 #ifdef __cplusplus
 }

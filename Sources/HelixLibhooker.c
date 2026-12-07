@@ -93,3 +93,23 @@ bool LHExecMemory(void **page, void *data, size_t size) {
     hx_set_last_error(code ? LIBHOOKER_OK : LIBHOOKER_ERR_VM);
     return code != NULL;
 }
+
+// libblackjack's ObjC message hook. ElleKit ships this returning void - a bug,
+// since libblackjack's prototype returns enum LIBHOOKER_ERR and a caller that
+// checks the result then reads a stale register. Helix returns the real status,
+// which is correct for both void-typed and enum-typed callers. Like ElleKit's
+// messageHook (and unlike MSHookMessageEx) it does not install a placeholder
+// when the selector is absent; it reports LIBHOOKER_ERR_SELECTOR_NOT_FOUND.
+enum LIBHOOKER_ERR LBHookMessage(Class cls, SEL sel, IMP replacement, IMP *oldptr) {
+    int err;
+    if (!cls || !sel || !replacement) {
+        if (oldptr) *oldptr = NULL;
+        err = LIBHOOKER_ERR_NO_SYMBOL;
+    } else {
+        err = hx_hook_message(cls, sel, replacement, oldptr);  // 0 or SELECTOR_NOT_FOUND
+    }
+    if (err) hx_hook_log("LBHookMessage(%s): %s", sel ? sel_getName(sel) : "(null)",
+                         LHStrError((enum LIBHOOKER_ERR)err));
+    hx_set_last_error(err);
+    return (enum LIBHOOKER_ERR)err;
+}

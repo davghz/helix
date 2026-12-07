@@ -25,7 +25,17 @@ void *MSFindSymbol(void *image, const char *name);
 void  MSHookFunction(void *symbol, void *replace, void **result);
 void  MSHookMemory(void *target, const void *data, size_t size);
 void  MSHookMessageEx(Class cls, SEL sel, IMP imp, IMP *result);
+// Legacy pre-Ex form. Returns the original IMP (NULL on failure or a freshly
+// installed method). A non-NULL prefix also publishes the original as
+// <prefix><selector> on the owning class.
+IMP   MSHookMessage(Class cls, SEL sel, IMP imp, const char *prefix);
 void  MSHookClassPair(Class target, Class hook, Class base);
+
+// Internal: shared ObjC message-hook core (also used by HelixLibhooker.c's
+// LBHookMessage). Not exported. Returns 0 on success, 1 when sel is not
+// implemented (adds nothing in that case).
+__attribute__((visibility("hidden")))
+int   hx_hook_message(Class cls, SEL sel, IMP imp, IMP *result);
 
 // Helix extensions.
 // Returns 0 or a LIBHOOKER_ERR value; *original as for MSHookFunction.

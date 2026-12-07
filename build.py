@@ -17,10 +17,10 @@ FRAMEWORK = Path("Library/Frameworks/Helix.framework")
 INSTALL_NAME = f"/var/jb/{FRAMEWORK}/Helix"
 SOURCES = ["Sources/HelixSubstrate.c", "Sources/HelixLibhooker.c", *HOOK, *STORE]
 DEVICE_SDK = Path("/var/jb/usr/share/SDKs/iPhoneOS.sdk")
-EXPORTS = {"_MSHookFunction", "_MSHookMemory", "_MSHookMessageEx", "_MSHookClassPair",
-           "_MSGetImageByName", "_MSCloseImage", "_MSFindSymbol",
+EXPORTS = {"_MSHookFunction", "_MSHookMemory", "_MSHookMessage", "_MSHookMessageEx",
+           "_MSHookClassPair", "_MSGetImageByName", "_MSCloseImage", "_MSFindSymbol",
            "_LHStrError", "_LHOpenImage", "_LHCloseImage", "_LHFindSymbols",
-           "_LHHookFunctions", "_LHPatchMemory", "_LHExecMemory",
+           "_LHHookFunctions", "_LHPatchMemory", "_LHExecMemory", "_LBHookMessage",
            "_HXHookFunction", "_HXHookSetThreadSafety", "_HXHookLastError",
            "_HXHookMemoryRaw", "_HXHookMemoryRawFallback", "_HXRebindSymbols", "_hx_apply_interpose"}
 # The hooking engine's internals (hx_*) are hidden; only the listed ones may be exported.

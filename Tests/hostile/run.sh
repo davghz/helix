@@ -29,6 +29,8 @@ $CC $SAN -I"$SRC" "$SRC/HXValidate.c" fuzz_validate.c  -o fuzz_validate  || exit
 $CC $SAN -I"$SRC" "$SRC/HXFilter.c"   filter_driver.c  -framework CoreFoundation -framework Foundation -o filter_driver || exit 2
 $CC $SAN -I"$SRC" "$SRC/HXFilter.c"   fuzz_filter.c    -framework CoreFoundation -framework Foundation -o fuzz_filter   || exit 2
 $CC $SAN -I"$SRC" "$SRC/HXDiscover.c" discover_driver.c -o discover_driver || exit 2
+$CC $SAN -I"$SRC" "$SRC/HelixSubstrate.c" "$SRC/HelixLibhooker.c" objc_message_stubs.c \
+  objc_message_driver.m -framework Foundation -lobjc -o objc_message_driver || exit 2
 
 echo "== generate adversarial corpora =="
 python3 gen_macho.py >/dev/null || exit 2
@@ -57,6 +59,11 @@ echo "$dout" | sed 's/^/   /'
 printf '%s\n' "$dout" | grep -q 'outside tweak roots'  || { echo "FAIL[discover]: symlink escape not blocked"; fail=1; }
 printf '%s\n' "$dout" | grep -q 'untrusted package file' || { echo "FAIL[discover]: group-writable file not rejected"; fail=1; }
 rm -rf "$D"
+
+echo "== Substrate/libhooker ObjC message hooks (MSHookMessage/Ex, LBHookMessage, class pair) =="
+oout=$(ASAN_OPTIONS=abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1 ./objc_message_driver 2>&1) || { echo "$oout"; echo "FAIL[objc-message-asan]"; fail=1; }
+echo "$oout" | sed 's/^/   /'
+printf '%s\n' "$oout" | grep -q 'all contracts held' || { echo "FAIL[objc-message]: not all contracts held"; fail=1; }
 
 echo "== validator mutation fuzz: $VITERS iters =="
 run validate-fuzz env ASAN_OPTIONS=abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \

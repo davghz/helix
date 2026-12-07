@@ -120,10 +120,10 @@ def verify(deb, work):
                   (magic, cpu, kind) == (0xfeedfacf, 0x100000c, 6) and ids[1:] == [path])
     framework, loader = binaries[FRAMEWORK], binaries[LOADER]
     for binary, names in [
-        (framework, ("MSHookFunction", "MSHookMemory", "MSHookMessageEx", "MSHookClassPair", "MSGetImageByName",
-                     "MSCloseImage", "MSFindSymbol", "LHStrError", "LHOpenImage", "LHCloseImage", "LHFindSymbols",
-                     "LHHookFunctions", "LHPatchMemory", "LHExecMemory", "HXHookFunction", "HXHookMemoryRaw",
-                     "HXRebindSymbols", "hx_apply_interpose")),
+        (framework, ("MSHookFunction", "MSHookMemory", "MSHookMessage", "MSHookMessageEx", "MSHookClassPair",
+                     "MSGetImageByName", "MSCloseImage", "MSFindSymbol", "LHStrError", "LHOpenImage", "LHCloseImage",
+                     "LHFindSymbols", "LHHookFunctions", "LHPatchMemory", "LHExecMemory", "LBHookMessage",
+                     "HXHookFunction", "HXHookMemoryRaw", "HXRebindSymbols", "hx_apply_interpose")),
         (loader, ("HXLoaderRun", "HXLoaderRunDefaults", "HXLoaderVersion",
                   "HXLoaderPrepareV1", "HXLoaderCommitV1", "HXLoaderPlanFreeV1")),
     ]:

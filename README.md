@@ -85,7 +85,7 @@ permitted. Non-GUI clients still use the private per-launch directory format.
 
 | Tier | Mechanism | Status |
 | --- | --- | --- |
-| 1 | Objective-C runtime swizzling (`MSHookMessageEx`) | works in-process, no privilege |
+| 1 | Objective-C runtime swizzling (`MSHookMessageEx`, legacy `MSHookMessage`, libblackjack `LBHookMessage`) | works in-process, no privilege |
 | 2 | C function hooking (`MSHookFunction`, `LHHookFunctions`, `MSHookMemory`, `LHPatchMemory`) | works in-process. A `VM_PROT_COPY` writer issues the raw `mach_vm_protect` trap from Helix's own page and suspends other threads while it writes. A full ARM64 prologue relocator handles B/BL/B.cond/CB/TB/ADR/ADRP and literal loads. `HXHookMemoryRaw` and `HXHookMemoryRawFallback` let an out-of-process writer take over. See `Tests/hook/` |
 | 2b | Symbol-pointer rebinding (`HXRebindSymbols`, `hx_apply_interpose`) | works. It applies `__interpose` tuples, which dyld ignores in dlopen()ed tweaks |
 
@@ -210,6 +210,21 @@ resolved. `LHHookFunctions` and `LHPatchMemory` return the number of entries
 applied. The loader
 also honors the ElleKit safe-mode marker and the two legacy safe-mode variables
 when they reach loader entry.
+
+Objective-C message hooking is served through three entry points that share one
+core. `MSHookMessageEx(cls, sel, imp, &orig)` is the modern form. `MSHookMessage(cls,
+sel, imp, prefix)` is the legacy pre-Ex form: it returns the original `IMP`
+directly and, when `prefix` is non-NULL, also publishes the original as
+`<prefix><selector>` on the owning class so an old-style tweak can call through.
+`LBHookMessage(cls, sel, imp, &orig)` is libblackjack's form; unlike ElleKit, which
+ships it returning `void`, Helix returns the real `enum LIBHOOKER_ERR`
+(`LIBHOOKER_OK`, or `LIBHOOKER_ERR_SELECTOR_NOT_FOUND` when the selector is not
+implemented — in which case, matching ElleKit's semantics, it adds nothing). All
+three replace an existing instance method, else an existing class method on the
+metaclass. `MSHookIvar` is not an exported symbol in either Substrate or Helix: it
+is a header-only C++ template in Theos's `CydiaSubstrate.h`/`substrate.h`, so a
+tweak gets it from the Theos SDK and it expands inline to an `ivar_getOffset`
+computation that needs no runtime support from the loader.
 
 ## Layout
 
