@@ -22,7 +22,7 @@ Sources: review/helix_inventory.md, review/ellekit_inventory.md, review/finding_
 | L2 | Sandboxed apps: denied `auto.safe` read → safe mode; denied state dir → run aborts (HXLoad.c:21, HelixStore.c:199) | code read; needs device test in an App Store app |
 | L3 | Any file identity change mid-launch (ESTALE) aborts remaining loads | yes (HelixLoader.c:67-70) |
 | L4 | Quarantine never set by shipping code → crash protection inert | per inventory |
-| L5 | No SpringBoard safe-mode UX (volume-up / crash → safe mode); ElleKit has MobileSafety + .eksafemode | per inventory |
+| L5 | ~~No SpringBoard safe-mode UX (volume-up / crash → safe mode)~~ **CLOSED.** Crash→safe mode (HXLoad.c crashHandler) plus Volume-Up-at-boot trigger via IOHIDEventSystemClient and a UIAlertController safe-mode indicator (HXLoad.c hxSafeVolumeTrigger/hxSafeResident), honoring `.eksafemode`. | code + host test (Tests/hostile/safemode_driver.c); on-device alert/button needs install+respring |
 | L6 | Framework exports all internal `hx*` symbols | nm on device: yes |
 | L7 | Unbounded v3/flights growth; log 0666; Layout vs layout dirs | per inventory |
 

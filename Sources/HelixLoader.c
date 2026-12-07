@@ -223,6 +223,9 @@ int HXLoaderRun(const char *dir, const char *image, const char *bundleID, HXLoad
 }
 
 void hxLoaderRunFromAddress(const void *initializer) {
+    // Holding Volume Up at boot (SpringBoard only) closes the gate for this
+    // launch before it is read, matching ElleKit's MobileSafety trigger.
+    hxSafeVolumeTrigger();
     HXGate gate = hxLoadGate();
     if (gate != HX_GATE_OPEN) {
         hxSafeResident(gate);

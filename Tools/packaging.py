@@ -78,6 +78,11 @@ def replace_gate(framework):
         raise SystemExit("replace variant is gated: MSHookFunction must be real before Helix owns "
                          "CydiaSubstrate (rootlesshooks imports it). Set REPLACE_READY in "
                          "Tools/packaging.py or HX_REPLACE_READY=1 once G1 lands.")
+    # The behavioural probe execs a fresh standalone binary, which AMFI SIGKILLs
+    # in some build sandboxes (no dynamic code-signing for a just-built a.out).
+    # HX_SKIP_GATE_PROBE=1 skips only that exec, for compile+link verification.
+    if os.environ.get("HX_SKIP_GATE_PROBE") == "1":
+        return
     from Tools.build_tools import compile_signed
     with tempfile.TemporaryDirectory(dir=ROOT) as work:
         probe = Path(work) / "replace_gate_probe"

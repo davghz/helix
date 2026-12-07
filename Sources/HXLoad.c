@@ -1,12 +1,16 @@
 // Own one transaction and its dlopen references for this process.
 #include "HXLoad.h"
 #include "HelixStore.h"
+#include <CoreFoundation/CoreFoundation.h>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
 #include <mach-o/getsect.h>
+#include <mach/mach_time.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -431,6 +435,107 @@ static bool writeFlag(const char *path, const char *text, size_t length) {
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// Volume-up-held-at-boot trigger (ElleKit MobileSafety parity).
+//
+// ElleKit's MobileSafety.dylib, injected into SpringBoard, polls the Volume Up
+// button at init through the private IOHIDEventSystemClient SPI: it matches the
+// HID service (PrimaryUsagePage 11 / PrimaryUsage 1), synthesises a consumer
+// (page 0x0C) Volume Increment (usage 0xE9) keyboard event, copies the current
+// event for that service and reads the keyboard-down field (0x30002). If the
+// button is down it writes /var/mobile/.eksafemode and exits so the relaunch
+// comes up in safe mode (ElleKit: sb/button.swift:130, sb/tweak.swift:213).
+//
+// Helix needs no exit/relaunch: the loader owns the gate, so holding Volume Up
+// simply writes the automatic flag before the gate is read, and this launch
+// loads no tweaks and shows the indicator -- the same end state ElleKit reaches
+// after its respring. A respring (SIGTERM/SIGINT) clears the flag, exactly as
+// for a crash-triggered entry. The IOKit SPI is resolved with dlsym so the
+// loader adds no new link dependency to the processes it is inserted into.
+
+// Pure predicate, host-tested: only a SpringBoard launch with the button
+// positively reported down (probe == 1) may trigger. An unavailable SPI or an
+// absent/not-pressed button reports 0 or -1 and never enters safe mode, so a
+// stuck sensor or a non-SpringBoard process can never falsely trip it.
+bool hxSafeVolumeShouldTrigger(bool isSpringBoard, int volumeProbe) {
+    return isSpringBoard && volumeProbe == 1;
+}
+
+// Returns 1 if Volume Up is held now, 0 if not, -1 if the state is unknown
+// (SPI missing or no HID service). Device-only; never reached off SpringBoard.
+static int hxSafeVolumeUpHeld(void) {
+    void *createFn   = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientCreate");
+    void *matchFn    = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientSetMatching");
+    void *servicesFn = dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientCopyServices");
+    void *kbEventFn  = dlsym(RTLD_DEFAULT, "IOHIDEventCreateKeyboardEvent");
+    void *copyEvtFn  = dlsym(RTLD_DEFAULT, "_IOHIDEventSystemClientCopyEventForService");
+    void *intValFn   = dlsym(RTLD_DEFAULT, "IOHIDEventGetIntegerValue");
+    if (!createFn || !servicesFn || !kbEventFn || !copyEvtFn || !intValFn) return -1;
+    void *(*ClientCreate)(CFAllocatorRef) = (void *(*)(CFAllocatorRef))createFn;
+    void (*SetMatching)(void *, CFDictionaryRef) = (void (*)(void *, CFDictionaryRef))matchFn;
+    CFArrayRef (*CopyServices)(void *) = (CFArrayRef (*)(void *))servicesFn;
+    void *(*CreateKb)(CFAllocatorRef, uint64_t, uint32_t, uint32_t, Boolean, uint32_t) =
+        (void *(*)(CFAllocatorRef, uint64_t, uint32_t, uint32_t, Boolean, uint32_t))kbEventFn;
+    void *(*CopyEvent)(void *, const void *, uint32_t, void *, uint32_t) =
+        (void *(*)(void *, const void *, uint32_t, void *, uint32_t))copyEvtFn;
+    CFIndex (*GetInt)(void *, uint32_t) = (CFIndex (*)(void *, uint32_t))intValFn;
+
+    void *client = ClientCreate(kCFAllocatorDefault);
+    if (!client) return -1;
+    if (matchFn) {
+        int pageVal = 11, usageVal = 1;
+        CFNumberRef page = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &pageVal);
+        CFNumberRef usage = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &usageVal);
+        const void *keys[] = {CFSTR("PrimaryUsagePage"), CFSTR("PrimaryUsage")};
+        const void *vals[] = {page, usage};
+        CFDictionaryRef match = (page && usage) ? CFDictionaryCreate(
+            kCFAllocatorDefault, keys, vals, 2,
+            &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : NULL;
+        if (match) { SetMatching(client, match); CFRelease(match); }
+        if (page) CFRelease(page);
+        if (usage) CFRelease(usage);
+    }
+    int held = 0;
+    CFArrayRef services = CopyServices(client);
+    if (services) {
+        if (CFArrayGetCount(services) >= 1) {
+            const void *service = CFArrayGetValueAtIndex(services, 0);
+            void *event = CreateKb(kCFAllocatorDefault, mach_absolute_time(),
+                                   0x0c, 0xe9, false, 0);  // consumer / Volume Up
+            if (event) {
+                void *copied = CopyEvent(client, service, 3 /* keyboard */, event, 0);
+                if (copied) {
+                    held = GetInt(copied, 0x30002 /* keyboard down */) != 0 ? 1 : 0;
+                    CFRelease(copied);
+                }
+                CFRelease(event);
+            }
+        }
+        CFRelease(services);
+    }
+    CFRelease(client);
+    return held;
+}
+
+// Runs from the loader entry before the gate is read. In SpringBoard only, if
+// Volume Up is held and no other disposition already closed the gate, write the
+// automatic flag so this launch comes up in safe mode.
+void hxSafeVolumeTrigger(void) {
+    char path[PATH_MAX];
+    uint32_t size = sizeof path;
+    if (_NSGetExecutablePath(path, &size)) return;
+    const char *slash = strrchr(path, '/');
+    bool springBoard = hxSafeIsSpringBoard(slash ? slash + 1 : path);
+    if (!springBoard) return;
+    if (hxLoadGate() != HX_GATE_OPEN) return;  // already disabled; resident handles it
+    if (!hxSafeVolumeShouldTrigger(springBoard, hxSafeVolumeUpHeld())) return;
+    static const char reason[] = "Helix safe mode: Volume Up held at boot\n";
+    if (!writeFlag(HX_AUTO_SAFE_FLAG, reason, sizeof reason - 1))
+        writeFlag(HX_ELLEKIT_SAFE_FLAG, reason, sizeof reason - 1);
+    HXLogIdentity identity = {"SpringBoard", NULL, path, NULL};
+    hxLogWrite(NULL, &identity, "Volume Up held at boot; entering safe mode for this launch");
+}
+
 static void crashHandler(int sig) {
     int saved = errno;
     char text[400];
@@ -526,6 +631,81 @@ static void exitSafeMode(int sig) {
     raise(sig);
 }
 
+// ---------------------------------------------------------------------------
+// Visible safe-mode indicator (ElleKit MobileSafety parity, minus its fragile
+// status-bar hooks). When SpringBoard comes up with the gate closed by an auto
+// or ElleKit flag, present a UIAlertController explaining that tweaks are off
+// and how to leave. UIKit is reached purely through the Objective-C runtime
+// (objc_getClass/objc_msgSend) so the loader needs no UIKit link dependency and
+// pulls nothing into the daemons it is also inserted into; the classes resolve
+// only where UIKit is already loaded (SpringBoard). The caller pins the loader
+// image before any of these pointers reach dispatch or UIKit, so the handler
+// code stays mapped even after systemhook dlclose()s the loader.
+
+static char gSafeReason[256];
+static atomic_bool gIndicatorScheduled;
+
+static id hxMsgSel(id obj, const char *name) {
+    return ((id (*)(id, SEL))objc_msgSend)(obj, sel_registerName(name));
+}
+
+static void hxSafePresentAlert(id presenter) {
+    // Descend to the top-most presented controller so the alert is not hidden
+    // behind another modal that SpringBoard already put up.
+    for (id next; (next = hxMsgSel(presenter, "presentedViewController")); )
+        presenter = next;
+    Class alertCls = objc_getClass("UIAlertController");
+    Class actionCls = objc_getClass("UIAlertAction");
+    if (!alertCls || !actionCls) return;
+    char body[512];
+    snprintf(body, sizeof body,
+             "Helix is in Safe Mode, so tweaks are not loaded.\n\n"
+             "Respring to exit, or run: hx_state safe-mode off\n\nReason: %s",
+             gSafeReason[0] ? gSafeReason : "entered safe mode");
+    CFStringRef message = CFStringCreateWithCString(kCFAllocatorDefault, body, kCFStringEncodingUTF8);
+    id alert = ((id (*)(id, SEL, id, id, long))objc_msgSend)(
+        (id)alertCls, sel_registerName("alertControllerWithTitle:message:preferredStyle:"),
+        (id)CFSTR("Safe Mode"), (id)(message ? message : CFSTR("Safe Mode")), 1 /* .alert */);
+    if (message) CFRelease(message);
+    if (!alert) return;
+    // "Exit Safe Mode" clears the this-boot flags and resprings, as ElleKit does.
+    id exitAction = ((id (*)(id, SEL, id, long, void (^)(id)))objc_msgSend)(
+        (id)actionCls, sel_registerName("actionWithTitle:style:handler:"),
+        (id)CFSTR("Exit Safe Mode"), 0 /* .default */,
+        ^(id a) { (void)a; unlink(HX_AUTO_SAFE_FLAG); unlink(HX_ELLEKIT_SAFE_FLAG); exit(0); });
+    id dismissAction = ((id (*)(id, SEL, id, long, void (^)(id)))objc_msgSend)(
+        (id)actionCls, sel_registerName("actionWithTitle:style:handler:"),
+        (id)CFSTR("Dismiss"), 1 /* .cancel */, (void (^)(id))0);
+    ((void (*)(id, SEL, id))objc_msgSend)(alert, sel_registerName("addAction:"), exitAction);
+    ((void (*)(id, SEL, id))objc_msgSend)(alert, sel_registerName("addAction:"), dismissAction);
+    ((void (*)(id, SEL, id, bool, id))objc_msgSend)(
+        presenter, sel_registerName("presentViewController:animated:completion:"), alert, true, (id)0);
+}
+
+// Retried on the main queue until SpringBoard's UI is up (a key window with a
+// root controller), then presents once. Bounded so it never retries forever
+// and never blocks the boot.
+static void hxSafePresentWhenReady(void *context) {
+    uintptr_t attempt = (uintptr_t)context;
+    Class appCls = objc_getClass("UIApplication");
+    id app = appCls ? hxMsgSel((id)appCls, "sharedApplication") : (id)0;
+    id keyWindow = app ? hxMsgSel(app, "keyWindow") : (id)0;
+    id root = keyWindow ? hxMsgSel(keyWindow, "rootViewController") : (id)0;
+    if (root) { hxSafePresentAlert(root); return; }
+    if (attempt < 120)
+        dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, (int64_t)NSEC_PER_SEC / 2),
+                         dispatch_get_main_queue(), (void *)(attempt + 1), hxSafePresentWhenReady);
+}
+
+static void hxSafeShowIndicator(const char *reason) {
+    bool expected = false;
+    if (!atomic_compare_exchange_strong(&gIndicatorScheduled, &expected, true)) return;
+    strlcpy(gSafeReason, reason ? reason : "entered safe mode", sizeof gSafeReason);
+    for (size_t n = strlen(gSafeReason); n && (gSafeReason[n - 1] == '\n' || gSafeReason[n - 1] == '\r'); )
+        gSafeReason[--n] = 0;
+    dispatch_async_f(dispatch_get_main_queue(), (void *)0, hxSafePresentWhenReady);
+}
+
 void hxSafeResident(HXGate gate) {
     if (gate != HX_GATE_AUTO && gate != HX_GATE_ELLEKIT) return;
     char path[PATH_MAX];
@@ -551,4 +731,8 @@ void hxSafeResident(HXGate gate) {
     sigemptyset(&action.sa_mask);
     sigaction(SIGTERM, &action, NULL);
     sigaction(SIGINT, &action, NULL);
+    // Tell the user: present the alert once SpringBoard's UI is up. Deferred
+    // and bounded, so it never blocks the boot. Safe here because the loader
+    // image is already pinned above.
+    hxSafeShowIndicator(reason);
 }

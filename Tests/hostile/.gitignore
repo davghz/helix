@@ -10,3 +10,4 @@ fuzz_validate
 filter_driver
 fuzz_filter
 discover_driver
+safemode_driver
