@@ -8,6 +8,7 @@
 #include <mach-o/dyld.h>
 #include <mach-o/getsect.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -454,7 +455,37 @@ static void crashHandler(int sig) {
     raise(sig);
 }
 
+// The signal handlers and the settle timer below point into this image, but
+// the dyld hook that inserts the loader may dlclose() it once its constructor
+// returns (Dopamine's systemhook does). An unmapped loader leaves sa_handler and
+// the pending dispatch_after_f pointing at whatever dyld maps there next: the
+// timer then faults with SIGILL, the SIGILL handler address faults again with
+// SIGILL blocked, and the thread re-faults at one PC forever (a full core in
+// SpringBoard). Pin the image before handing out any such pointer; if it cannot
+// be pinned, install nothing.
+//
+// The extra reference is deliberately never released: on iOS 15 dyld, an
+// RTLD_NODELETE upgrade requested while the image's own initializer is still
+// running does not survive the outer dlclose (measured on device: the image is
+// unmapped anyway), whereas a held reference keeps it mapped.
+static void *volatile selfHandle;
+
+static bool hxPinSelf(void) {
+    static atomic_int pinned;  // 0 unknown, 1 pinned, -1 failed
+    int state = atomic_load(&pinned);
+    if (state) return state > 0;
+    Dl_info info;
+    void *handle = NULL;
+    if (dladdr((const void *)&hxPinSelf, &info) && info.dli_fname)
+        handle = dlopen(info.dli_fname, RTLD_NOLOAD | RTLD_NODELETE | RTLD_LAZY);
+    selfHandle = handle;
+    state = handle ? 1 : -1;
+    atomic_store(&pinned, state);
+    return state > 0;
+}
+
 void hxSafeArm(void) {
+    if (!hxPinSelf()) return;
     bool expected = false;
     if (!atomic_compare_exchange_strong(&crashArmed, &expected, true)) return;
     struct sigaction action = {0};
@@ -502,6 +533,7 @@ void hxSafeResident(HXGate gate) {
     if (_NSGetExecutablePath(path, &size)) return;
     const char *slash = strrchr(path, '/');
     if (!hxSafeIsSpringBoard(slash ? slash + 1 : path)) return;
+    if (!hxPinSelf()) return;  // exitSafeMode must outlive a dlclose of the loader
     char reason[256] = "unreadable";
     int fd = open(gate == HX_GATE_AUTO ? HX_AUTO_SAFE_FLAG : HX_ELLEKIT_SAFE_FLAG,
                   O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
