@@ -73,4 +73,12 @@ void hxSafeArm(void);
 void hxSafeLoading(const char *stem);
 void hxSafeSettle(unsigned seconds);
 void hxSafeResident(HXGate gate);
+
+// Volume-up-held-at-boot trigger (ElleKit MobileSafety parity). Called from the
+// loader entry before the gate is read: in SpringBoard only, if Volume Up is
+// held it writes the automatic safe flag so this launch comes up in safe mode.
+// The decision is factored out as a pure, host-tested predicate: a probe of 1
+// means the button is down, 0 means up, -1 means the state could not be read.
+void hxSafeVolumeTrigger(void);
+bool hxSafeVolumeShouldTrigger(bool isSpringBoard, int volumeProbe);
 #endif

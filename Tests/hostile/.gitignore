@@ -11,3 +11,4 @@ filter_driver
 fuzz_filter
 discover_driver
 objc_message_driver
+safemode_driver

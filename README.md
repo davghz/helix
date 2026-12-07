@@ -156,7 +156,19 @@ A new process picks up the installed loader on its next launch.
   `/var/mobile/.eksafemode` when that fails); the next SpringBoard comes up with no
   tweaks. A respring of that safe-mode SpringBoard (SIGTERM/SIGINT) clears both flags,
   as does `hx_state safe-mode off`. `hx_state safe-mode [on|off]` shows or sets it.
-  There is no alert, red status bar or volume-up trigger (ElleKit's MobileSafety UI).
+- **Volume Up at boot.** Holding Volume Up while SpringBoard launches enters safe mode
+  for that boot, matching ElleKit's MobileSafety trigger. The loader reads the button
+  through the private `IOHIDEventSystemClient` HID SPI (the same path ElleKit uses) and,
+  if it is held, writes the `auto.safe` flag before the gate is read so the launch loads
+  no tweaks. An unreadable or released button never triggers it, and the check runs only
+  in SpringBoard. A respring clears it like any other automatic entry.
+- **Safe-mode indicator.** When SpringBoard comes up in automatic/ElleKit safe mode, an
+  alert ("Safe Mode") reports that tweaks are off and how to leave — respring or
+  `hx_state safe-mode off` — with an *Exit Safe Mode* button that clears the flag and
+  resprings. UIKit is reached through the Objective-C runtime, so the loader gains no
+  UIKit link dependency; the alert is deferred to the main queue once the UI is up and
+  never blocks the boot. (ElleKit's red status bar and status-bar re-tap are omitted as
+  fragile reimplementations of private UIKit internals.)
 ## Tests
 
 All run on-device as `mobile`, no root:

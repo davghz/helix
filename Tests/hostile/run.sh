@@ -31,6 +31,13 @@ $CC $SAN -I"$SRC" "$SRC/HXFilter.c"   fuzz_filter.c    -framework CoreFoundation
 $CC $SAN -I"$SRC" "$SRC/HXDiscover.c" discover_driver.c -o discover_driver || exit 2
 $CC $SAN -I"$SRC" "$SRC/HelixSubstrate.c" "$SRC/HelixLibhooker.c" objc_message_stubs.c \
   objc_message_driver.m -framework Foundation -lobjc -o objc_message_driver || exit 2
+SAFEDIR=$(mktemp -d)
+$CC $SAN -fblocks -I"$SRC" "$SRC/HXLoad.c" safemode_driver.c \
+  -DHX_AUTO_SAFE_FLAG="\"$SAFEDIR/auto.safe\"" \
+  -DHX_ELLEKIT_SAFE_FLAG="\"$SAFEDIR/ek.safe\"" \
+  -DHX_MANUAL_SAFE_FLAG="\"$SAFEDIR/manual.safe\"" \
+  -DHX_SAFE_MODE_FLAG="\"$SAFEDIR/safe_mode\"" \
+  -framework CoreFoundation -lobjc -o safemode_driver || exit 2
 
 echo "== generate adversarial corpora =="
 python3 gen_macho.py >/dev/null || exit 2
@@ -64,6 +71,9 @@ echo "== Substrate/libhooker ObjC message hooks (MSHookMessage/Ex, LBHookMessage
 oout=$(ASAN_OPTIONS=abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1 ./objc_message_driver 2>&1) || { echo "$oout"; echo "FAIL[objc-message-asan]"; fail=1; }
 echo "$oout" | sed 's/^/   /'
 printf '%s\n' "$oout" | grep -q 'all contracts held' || { echo "FAIL[objc-message]: not all contracts held"; fail=1; }
+echo "== safe-mode UX: volume-up trigger decision + gate/flag mapping =="
+run safemode env ASAN_OPTIONS=abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1 ./safemode_driver
+rm -rf "$SAFEDIR"
 
 echo "== validator mutation fuzz: $VITERS iters =="
 run validate-fuzz env ASAN_OPTIONS=abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
