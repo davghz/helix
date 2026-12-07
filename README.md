@@ -28,13 +28,15 @@ Verified on the device, with evidence:
 - `Tests/test_loader.py` 100/100, `Tests/test_gaps.py` 35/35,
   `Tests/test_loader_archive.py` 21/21, as user `mobile`.
 - The package installs and configures cleanly (`ii`).
+- In-process **C function** hooking works on Dopamine 15.6.1 — in the main
+  executable, in the shared cache, and **inside a container-sandboxed App Store
+  app** (verified live: a shared-cache `libSystem cbrt` hook under YouTube's
+  sandbox returns the replacement and a working original). `mprotect(RW)` on
+  `__TEXT` fails EACCES; `mach_vm_protect(R|W|VM_PROT_COPY)` succeeds and the
+  patched code runs. See "Capability" below.
 
 What is **not** claimed:
 
-- In-process **C function** hooking works on Dopamine 15.6.1 (iPhone X), in the
-  executable and in the shared cache. `mprotect(RW)` on `__TEXT` fails with EACCES,
-  but `mach_vm_protect(R|W|VM_PROT_COPY)` succeeds, and the patched code runs. It has
-  not yet been tested inside a container-sandboxed app. See "Capability" below.
 - Crash attribution records an *attempt window*. It does not prove which
   instruction faulted. Attribution is deliberately conservative: anything it
   cannot corroborate is recorded as unknown.
