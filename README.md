@@ -60,15 +60,16 @@ The finished `.deb` lands in the `packages/` folder.
 ## If your phone gets stuck
 
 A bad tweak can make your phone loop or act strange. Helix has a **safe mode** that
-turns every tweak off for one boot:
+loads no tweaks:
 
-- **Easy way:** hold the **Volume Up** button while the phone is starting. Tweaks
-  stay off until you respring normally.
-- **By hand:** create the file `/var/jb/var/lib/helix/manual.safe`. Delete it to
-  turn tweaks back on.
+- **Easy way (no root needed):** hold the **Volume Up** button while the phone is
+  starting. Helix sees it and skips every tweak for that boot.
 
-In safe mode Helix shows a small message on the home screen; tap it to leave safe
-mode.
+Helix shows a message when it enters safe mode, with an **Exit Safe Mode** option
+that turns tweaks back on.
+
+Advanced (as root): make the folder `/var/jb/var/lib/helix/` and put an empty file
+`manual.safe` in it to force safe mode on every boot; delete the file to stop.
 
 ## Go back to ElleKit
 
